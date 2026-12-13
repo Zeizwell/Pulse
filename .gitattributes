@@ -1,0 +1,5 @@
+* text=auto
+*.asm text eol=lf
+*.inc text eol=lf
+*.bat text eol=crlf
+*.SpecCHR binary

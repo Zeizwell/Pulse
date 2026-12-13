@@ -1,0 +1,8 @@
+build/
+drivers/fat32/build/
+*.lst
+*.sym
+*.obj
+*.exe
+*.lib
+*.exp
