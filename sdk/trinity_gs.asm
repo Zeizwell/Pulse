@@ -442,6 +442,11 @@ Gsc_Answer
         call Gsc_Get
         ret nc
         ld h,a
+        or a
+        jp nz,Gsc_Refused
+        ld a,l
+        cp 65
+        jp nc,Gsc_Refused
         push hl
 Gsc_Answer_Read
         ld a,h
@@ -700,3 +705,22 @@ Gsc_Update_Boot
         ret nc
         jp Gsc_Ack
 Gsc_Update_Key db "UPD!"
+
+; File and player packets. Open with Gsc_Detect first.
+; HL request (3 or 5 bytes), DE reply (64 bytes). Carry = received, L = length.
+Gsc_Files
+        ld a,#db
+        ld c,3
+        jr Gsc_PlayerSend
+Gsc_Player
+        ld a,#dc
+        ld c,5
+Gsc_PlayerSend
+        push bc
+        call Gsc_Head
+        pop bc
+        ret nc
+        ld b,c
+        call Gsc_Put_N
+        ret nc
+        jp Gsc_Answer

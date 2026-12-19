@@ -1,93 +1,65 @@
 ; Окно 1, только через Backend_Call либо из IM1. Без адресов интерфейса.
-Backend_Tick
-    jp PT.START+5
-Backend_Detect
-    xor a
-    ld (Caps),a
-    ; Стандартная команда GS: номер последней страницы.
-    ld a,#23
-    call GS_Command
-    ret c
-    ld bc,0
-.wait
-    in a,(#bb)
-    bit 7,a
-    jr nz,.read
-    dec bc
-    ld a,b
-    or c
-    jr nz,.wait
-    ret
-.read
-    in a,(#b3)
-    ld a,CAP_GS
-    ld (Caps),a
+    include "src/player/detect.asm"
+    include "src/player/native.asm"
+    include "src/player/scope.asm"
+Backend_MasterRead
     call Gsc_Detect
-    ret nc
-    cp 1
-    jr nz,.close
-    ld de,GS_Ver
-    call Gsc_Version
-    jr nc,.close
-    ld a,(GS_Ver)
-    cp 1
-    jr nz,.close
-    ld a,CAP_GS+CAP_TRIN_GS
-    ld (Caps),a
-.close
-    jp Gsc_Close
-
+    jr nc,MasterFail
+    ld hl,MasterTag
+    ld de,Reply
+    call Gsc_Cfg_Get
+    jr nc,MasterFail
+    ld a,(Reply)
+    cp 101
+    jr nc,MasterFail
+    ld (MasterValue),a
+    jr MasterDone
+Backend_MasterWrite
+    call Gsc_Detect
+    jr nc,MasterFail
+    ld hl,MasterTag
+    ; MAST — LE32. За однобайтным MasterValue лежат версии и маска FX.
+    ; Не передавать эти три байта вместе с громкостью.
+    ld a,(MasterValue)
+    ld (Reply),a
+    xor a
+    ld (Reply+1),a
+    ld (Reply+2),a
+    ld (Reply+3),a
+    ld de,Reply
+    call Gsc_Cfg_Set
+    jr nc,MasterFail
+MasterDone
+    call Gsc_Close
+    xor a
+    ret
+MasterFail
+    call Gsc_Close
+    ld a,ERR_TIMEOUT
+    ret
+MasterTag db "MAST"
 Backend_Load
     ld a,(NewFormat)
-    cp FMT_PT3
+    call IsAY
     jp nz,GS_End
-    ; Базовая проверка PT3 до вызова низкоуровневого проигрывателя.
-    ld a,(#8000+100)
-    or a
-    jr z,InvalidModule
-    ld a,(#8000+101)
-    or a
-    jr z,InvalidModule
-    ld e,a
-    ld d,0
-    ld hl,202
-    add hl,de
-    ld de,(Length32)
-    sbc hl,de
-    jr nc,InvalidModule
-    ld hl,(#8000+103)
-    ld a,h
-    or a
-    jr nz,.range
-    ld a,l
-    cp 202
-    jr c,InvalidModule
-.range
-    or a
-    sbc hl,de
-    jr nc,InvalidModule
-    xor a
-    ret
-InvalidModule
-    ld a,ERR_FORMAT
-    ret
-
+    jp AYLoad
 Backend_Play
     ld a,(PlayState)
+    cp PS_LOADING
+    jp z,StateError
     or a
     jp z,StateError
     call Backend_Stop
     or a
     ret nz
     ld a,(Format)
-    cp FMT_PT3
+    call IsAY
     jr nz,.gs
     di
-    ld a,32
-    ld (PT.START+10),a
-    ld hl,#8000
-    call PT.START+3
+    ld hl,AY_PLAY
+    call AYCall
     ei
+    ret nz
     jr Playing
 .gs
     ld a,(GS_Handle)
@@ -95,6 +67,14 @@ Backend_Play
     ld a,#31
     call GS_Command
     ret c
+    ld a,(Caps)
+    and CAP_TRIN_GS
+    jr z,Playing
+    in a,(#b3)
+    or a
+    jr nz,Playing
+    ld a,ERR_FORMAT
+    ret
 Playing
     ld a,PS_PLAYING
     jr StateSet
@@ -121,13 +101,14 @@ Backend_Pause
     jr StateSet
 Silence
     ld a,(Format)
-    cp FMT_PT3
+    call IsAY
     ld a,#32
     jp nz,GS_Command
     di
     ld a,PS_PAUSED
     ld (PlayState),a
-    call PT.START+8
+    ld hl,AY_STOP
+    call AYCall
     ei
     xor a
     ret
@@ -136,8 +117,13 @@ Backend_Resume
     cp PS_PAUSED
     jr nz,StateError
     ld a,(Format)
-    cp FMT_PT3
-    jr z,Playing
+    call IsAY
+    jr nz,.sample
+    ld hl,AY_RESUME
+    call AYCall
+    ret nz
+    jp Playing
+.sample
     ld a,#33
     call GS_Command
     ret c
@@ -171,15 +157,7 @@ GS_Command
 ; Вместимость GS в байтах, младшим вперёд. Итог распаковки знает сама карта.
 GS_Fits
     ld a,#20
-    call GS_Command
-    ret c
-    call Gsc_Get
-    jr nc,.timeout
-    ld e,a
-    call Gsc_Get
-    jr nc,.timeout
-    ld d,a
-    call Gsc_Get
+    call GS_ReadBytes
     jr nc,.timeout
     ld hl,(Length32)
     or a
@@ -275,9 +253,5 @@ GS_Position
 .fail
     ld a,ERR_TIMEOUT
     ret
-GS_Handle db 0
-GS_Ver ds 3
+
     include "sdk/trinity_gs.asm"
-    module PT
-    include "src/player/ptsplay.asm"
-    endmodule

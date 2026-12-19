@@ -286,3 +286,145 @@ Ayfx_Send
         dec d
         jr nz,.b
         jp Ayfx_Close
+
+; --- Осциллограммы RP-AY / RP-AY scopes v1. DEFINE AYFX_USE_SCOPE before include.
+; Исключение из общего правила выше: выбор чипа и C выполняет сам SDK.
+; All calls select the endpoint internally. A = endpoint 0 (#FF) or 1 (#FE).
+; Вход каждого вызова A = адрес карты 0 (#FF) или 1 (#FE). Других
+; предусловий по регистрам нет. Все регистры и флаги, кроме явно указанных
+; выходов, считаются испорченными. Один запрос на карту до чтения ответа.
+; Исключить доступ IM1 к AY на время каждого вызова. Между вызовами обычные
+; записи R0..R13 разрешены. Не посылать другие пакеты до ответа.
+AYFX_SCOPE_VER      equ 1
+AYFX_SCOPE_CFG_N    equ 6
+AYFX_SCOPE_INFO_N   equ 2
+AYFX_SCOPE_MAX      equ 512
+AYFX_SCOPE_OK       equ 0
+AYFX_SCOPE_WAIT     equ 1
+AYFX_SCOPE_ERROR    equ #ff
+AYFX_P_SCOPE_CONFIG equ #c8
+AYFX_P_SCOPE_FRAME  equ #c9
+
+    ifdef AYFX_USE_SCOPE
+; HL -> ширина 1..96, высота 3..255, min/max полуволны 1..ширина,
+; отступ слева LE16 в пикселях. Выходов нет. Ответ через ScopeRead,
+; DE=AYFX_SCOPE_INFO_N: версия осциллограмм, маска доступных чипов.
+Ayfx_ScopeConfig
+        push hl
+        call Ayfx_ScopeSelect
+        call Ayfx_Key
+        call Ayfx_Stream
+        ld a,AYFX_P_SCOPE_CONFIG
+        out (c),a
+        ld a,AYFX_SCOPE_CFG_N
+        out (c),a
+        xor a
+        out (c),a
+        pop hl
+        ld d,AYFX_SCOPE_CFG_N
+.loop   ld a,(hl)
+        out (c),a
+        inc hl
+        dec d
+        jr nz,.loop
+        jp Ayfx_CloseMark
+
+; E = маска чипов карты (1,2,3). Выходов нет. Ответ через ScopeRead:
+; по ширине байт Y на канал, сверху 0, порядок A B C выбранных чипов.
+; Размер = ширина * 3 * число выбранных чипов, максимум AYFX_SCOPE_MAX.
+Ayfx_ScopeFrame
+        push de
+        call Ayfx_ScopeSelect
+        call Ayfx_Key
+        call Ayfx_Stream
+        ld a,AYFX_P_SCOPE_FRAME
+        out (c),a
+        ld a,1
+        out (c),a
+        xor a
+        out (c),a
+        pop de
+        out (c),e
+        jp Ayfx_CloseMark
+
+; HL = буфер, DE = точный размер ожидаемого ответа (2..512).
+; Только A на выходе: OK (буфер заполнен), WAIT (повторить позже),
+; ERROR (нет карты, старая прошивка, неверная длина). Нет цикла ожидания.
+; Константный порт #FFFD. Проверяем ОБА байта длины до первой записи.
+Ayfx_ScopeRead
+        push hl
+        push de
+        push af
+        call Ayfx_ScopeSelect
+        call Ayfx_SvcState
+        cp AYFX_SVC_REPLY
+        jr z,.ready
+        cp AYFX_SVC_BUSY
+        ld a,AYFX_SCOPE_WAIT
+        jr z,.pop
+        ld a,AYFX_SCOPE_ERROR
+.pop    pop bc
+        pop de
+        pop hl
+        ret
+.ready  pop af
+        call Ayfx_ScopeSelect
+        pop de
+        pop hl
+        ld a,AYFX_STREAM
+        out (c),a
+        in a,(c)
+        cp e
+        jp nz,.err
+        in a,(c)
+        cp d
+        jp nz,.err
+        ld a,d
+        or a
+        jr nz,.large
+        ld a,e
+        cp 2
+        jp c,.err
+        jr .read
+.large  cp 2
+        jr c,.read
+        jp nz,.err
+        ld a,e
+        or a
+        jp nz,.err
+.read   ld a,e
+        and 15
+        push af
+        dup 4
+        srl d
+        rr e
+        edup
+        ld d,e
+        pop af
+        ld e,a
+        jr z,.blocks
+.tail   in a,(c)
+        ld (hl),a
+        inc hl
+        dec e
+        jr nz,.tail
+.blocks ld a,d
+        or a
+        ret z
+.next   dup 16
+        in a,(c)
+        ld (hl),a
+        inc hl
+        edup
+        dec d
+        jr nz,.next
+        xor a
+        ret
+.err    ld a,AYFX_SCOPE_ERROR
+        ret
+Ayfx_ScopeSelect
+        cpl
+        ld bc,AYFX_PORT_REG
+        out (c),a
+        ret
+    endif

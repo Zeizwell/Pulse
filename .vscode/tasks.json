@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Сборка проекта",
+      "type": "shell",
+      "command": "cmd.exe",
+      "args": [
+        "/c",
+        "build.bat",
+        "--run"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

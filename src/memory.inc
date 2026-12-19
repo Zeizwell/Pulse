@@ -3,17 +3,29 @@ PAGE_CORE1  equ #01
 PAGE_CORE2  equ #02
 PAGE_CORE3  equ #03
 PAGE_VIEW   equ #04
+PAGE_VIEW_LUT equ #1b   ; #05 занят резидентом загрузчика SPG
+PAGE_MENU_BACK equ #1c
 PAGE_SPRITE equ #08
 PAGE_TEXT   equ #10
 PAGE_FONT   equ #11
+PAGE_TEXT_B equ #12
+PAGE_FONT_B equ #13
+    assert PAGE_FONT_B == (PAGE_TEXT_B ^ 1)
+    assert (PAGE_TEXT ^ PAGE_TEXT_B) == 2
 PAGE_FAT_CODE equ #14
 PAGE_FAT_WORK equ #15
 PAGE_DISK_APP equ #18
 PAGE_PLAYER equ #19
+PAGE_PT equ #1a
+PAGE_AY equ #21
 PAGE_MUSIC equ #22
+    assert PAGE_AY+2 < PAGE_END
 PAGE_END equ #C0
 STACK_TOP equ #4000
 CACHE_WIN equ 3
     assert PAGE_FONT == (PAGE_TEXT ^ 1)
     assert PAGE_MUSIC+1 < PAGE_END
 CACHECONF equ #2BAF
+
+PAGE_WAVE_A equ PAGE_SPRITE+1
+PAGE_WAVE_B equ PAGE_SPRITE+2

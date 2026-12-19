@@ -2,15 +2,28 @@
     include "src/ts/tsconfig.asm"
     include "src/memory.inc"
     include "src/ts/input.inc"
+    include "src/ts/ui.inc"
     include "src/ts/paging.inc"
     include "sdk/pulse.inc"
+    include "src/themes/active.inc"
+    include "sdk/ay_plugin.inc"
     include "src/start.asm"
     include "src/ts/video.asm"
     savebin "build/start.bin",Start,$-Start
 
     org 0
+    include "src/core/defs.inc"
     include "src/core/main.asm"
-    assert $ <= PULSE_API
+    include "src/core/vars.inc"
+    assert $ <= SHARED
+    ds SHARED-$,0
+    ds SharedEnd-SHARED,0
+TrackData ds T_LIST+255,0
+RowSize equ R_CELLS+6*CELL_SIZE
+RowData ds RowSize,0
+RowCopy ds RowSize,0
+    assert $ <= ScopeValid
+    assert ScopeEnd <= PULSE_API
     ds PULSE_API-$,0
     include "src/core/api.asm"
     assert $ < SYS_VARS
@@ -31,5 +44,11 @@ fatwork
 
     org #4000
     include "src/player/main.asm"
+    include "src/player/vars.inc"
     assert $ <= #8000
     savebin "build/player.bin",#4000,$-#4000
+    org #4000
+    include "src/player/pt_player.asm"
+    assert PT.End <= #5800
+    savebin "build/pt.bin",#4000,$-#4000
+    include "src/ts/font.asm"

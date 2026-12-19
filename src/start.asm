@@ -4,6 +4,11 @@ Start:
     di
     
     ld      sp,#7FFF
+    ; Вторую страницу заполнит Scr_Copy, второй шрифт подготовит Font2_Init.
+    ld bc,PAGE3
+    ld a,PAGE_TEXT
+    out (c),a
+    call ClearBootText
     call    Init_Video_90x36
 
         
@@ -52,6 +57,11 @@ Start:
 
     
     jp      Core_Start
-  
-    
 
+ClearBootText
+    ld hl,#c000
+    ld de,#c001
+    ld bc,36*256-1
+    ld (hl),0
+    ldir
+    ret

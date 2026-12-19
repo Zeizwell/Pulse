@@ -1,31 +1,39 @@
 ; В странице #03 до 248 записей по 64 байта. В конце буфер NXTETY.
-DirCount db 0
-EntryBuf ds 64,0
-DirTemp equ #fe00
-DirMax equ (DirTemp-#c000)/64
-DK_NEXT equ 29
-DK_ENTER equ 31
+
 DiskBusy
+    ld a,(PlayState)
+    cp PS_LOADING
+    jr z,.busy
     ld a,(Format)
-    cp FMT_PT3
+    call IsAY
     jr nz,.ok
     ld a,(PlayState)
     cp PS_PLAYING
     jr nz,.ok
-    ld a,ERR_BUSY
+.busy ld a,ERR_BUSY
     scf
     ret
 .ok xor a
     ret
 
 Mount
-    cp DK_DEVS_OK
-    jp nc,DiskError
     ld e,a
     call DiskBusy
     ret c
     ld a,e
+    cp 2
+    jp z,NativeMount
+    cp DK_DEVS_OK
+    jp nc,DiskError
+    ld (Source),a
     ld (Dk_Dev),a
+    ld hl,Mounted
+    or a
+    jr nz,.second
+    res 0,(hl)
+    jr .clear
+.second res 1,(hl)
+.clear
     xor a
     ld (DirCount),a
     call Disk_Mount
@@ -33,9 +41,15 @@ Mount
     ld ix,DK_SET_ROOT
     call Disk_Call
     jp c,DiskError
+    ld a,(Source)
+    inc a
+    ld hl,Mounted
+    or (hl)
+    ld (hl),a
     jr Catalog
 
 EnterDir
+    ld (Selected),a
     call GetEntry
     jp c,DiskError
     ld a,(hl)
@@ -43,6 +57,9 @@ EnterDir
     jp nz,DiskError
     call DiskBusy
     ret c
+    ld a,(Source)
+    cp 2
+    jp z,NativeEnter
     call FindEntry
     jp c,DiskError
     ld ix,DK_ENTER
@@ -186,9 +203,18 @@ DetectFormat
     or a
     jr nz,.try
     ret
-ExtNames db "PT3",0,"MOD",0,"XM",0,"S3M",0,0
+ExtNames db "PT3",0,"MOD",0,"XM",0,"S3M",0,"PT2",0,0
 
 LoadFile
+    ld b,0
+    jr StartLoad
+BeginLoad
+    ld b,1
+StartLoad
+    ld (Selected),a
+    ld a,b
+    ld (AsyncLoad),a
+    ld a,(Selected)
     call GetEntry
     jp c,DiskError
     ld a,(hl)
@@ -201,9 +227,11 @@ LoadFile
     ret
 .type
     ld (NewFormat),a
-    cp FMT_PT3
-    jr z,.load
-    ld b,CAP_GS
+    call IsAY
+    jr nz,.sample
+    ld b,CAP_AY
+    jr .gs
+.sample ld b,CAP_GS
     cp FMT_MOD
     jr z,.gs
     ld b,CAP_TRIN_GS
@@ -216,9 +244,12 @@ LoadFile
     call Stop
     or a
     ret nz
+    ld a,(Source)
+    cp 2
+    jp z,NativeLoad
     call FindEntry
     jp c,DiskError
-    ; После FindEntry DE:HL = точная длина. Для чиповой музыки две страницы,
+    ; После FindEntry DE:HL = точная длина. Для чиповой музыки три страницы,
     ; для GS одна переиспользуемая страница до конца потока.
     ld a,d
     or a
@@ -230,21 +261,9 @@ LoadFile
     ld (Length32),hl
     ld (Length32+2),de
     ld a,(NewFormat)
-    cp FMT_PT3
-    jr nz,.gsSize
-    ld a,e
-    or a
-    jp nz,.size
-    ld de,202
-    or a
-    sbc hl,de
-    jp c,.size
-    ld de,32768-202
-    or a
-    sbc hl,de
-    jr c,.begin
-    jr z,.begin
-    jp .size
+    call IsAY
+    jp z,AYRead
+
 .gsSize
     ld hl,GS_Fits
     call Backend_Call
@@ -256,7 +275,7 @@ LoadFile
     ld (PlayState),a
     ld (StreamOpen),a
     ld a,PAGE_MUSIC
-    ld (ReadPage),a
+.page ld (ReadPage),a
     ld hl,(Length32)
     ld de,(Length32+2)
     ld a,h
@@ -311,12 +330,7 @@ LoadFile
     ld de,(LastBytes)
 .block
     ld (BlockSize),de
-    ld a,(NewFormat)
-    cp FMT_PT3
-    jr nz,.push
-    ld hl,ReadPage
-    inc (hl)
-    jr .next
+
 .push
     ld hl,GS_Push
     call Backend_Call
@@ -350,9 +364,3 @@ LoadFile
     call nz,Backend_Call
     pop af
     ret
-NewFormat db 0
-ReadPage db 0
-PagesLeft dw 0
-BlockSize dw 0
-LastBytes dw 0
-StreamOpen db 0
