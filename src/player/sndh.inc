@@ -69,6 +69,9 @@ SndPush
     jr nz,.block
     call SndHeader
     ret nz
+    ; The first slot request replaces any pending scope reply, even
+    ; when allocation fails and playback never reaches SndStop.
+    call ScopeReset
     ld hl,Length32
     ld de,SndNew+7
     ld bc,4
@@ -135,6 +138,8 @@ SndPush
 SndFinish
     xor a
     ld (StreamOpen),a
+    ld (SndText),a
+    ld (SndSong),a
     ret
 
 SndAllocate
@@ -186,9 +191,55 @@ SndFreeSlot
     ld (hl),0
     ret
 
+SndSelect
+    xor a
+    ld (ReplyLen),a
+    ld a,(PlayState)
+    cp PS_PLAYING
+    jr z,.check
+    cp PS_PAUSED
+    ld a,ERR_STATE
+    ret nz
+.check
+    call SndStatus
+    ret nz
+    xor a
+    ld (ReplyLen),a
+    ld a,(Request)
+    cp Q_SNDH_STEP
+    ld a,(Request+1)
+    jr nz,.absolute
+    ld hl,Reply+ATARI_ST_SONG
+    add a,(hl)
+    ret z
+    inc hl
+    cp (hl)
+    jr c,.save
+    jr z,.save
+    xor a
+    ret
+.save
+    ld (Request+1),a
+.absolute
+    or a
+    jr z,.invalid
+    ld hl,Reply+ATARI_ST_SONG+1
+    cp (hl)
+    jr c,.play
+    jr z,.play
+.invalid
+    ld a,ERR_FORMAT
+    or a
+    ret
+.play
+    call Backend_Stop
+    ret nz
+    ld a,(Request+1)
+    ld (SndSong),a
 SndPlay
+    ld a,(SndSong)
+    ld e,a
     ld a,ATARI_PLAY
-    ld e,0
     call SndCommand
     ret nz
     ld hl,SndJob
@@ -198,7 +249,10 @@ SndPlay
     jr nz,.failed
     ld a,(SndAnswer)
     cp SVC_JOB_RUN
-    jp z,Playing
+    jr nz,.refused
+    call SndReadText
+    jp Playing
+.refused
     ld a,ERR_FORMAT
 .failed
     push af
@@ -218,10 +272,13 @@ SndResume
     call SndCommand
     ret nz
     jp Playing
-SndStop
+ScopeReset
     xor a
     ld (ScopePhase),a
     ld (ScopeValid),a
+    ret
+SndStop
+    call ScopeReset
     ld a,ATARI_STOP
     ld e,0
     call SndCommand
@@ -289,6 +346,9 @@ SndSend
     out (c),a
     in e,(c)
     in d,(c)
+    ld a,(SndExpected)
+    cp #ff
+    jr z,.log
     ld a,d
     or a
     jr nz,.bad
@@ -307,12 +367,114 @@ SndSend
 .ok xor a
     ei
     ret
+.log
+    ; JOB_LOG is variable length. Reuse the upload payload after PLAY.
+    ld hl,512
+    or a
+    sbc hl,de
+    jr c,.bad
+    ld hl,SndPayload
+.byte
+    ld a,d
+    or e
+    jr z,.end
+    in a,(c)
+    ld (hl),a
+    inc hl
+    dec de
+    jr .byte
+.end
+    ld (hl),0
+    jr .ok
 .bad
     ld a,ERR_TIMEOUT
     or a
     ei
     ret
 
+; RP-AY emits a timing line followed by "author - name, song N of M".
+; Older firmware can omit the log. Playback must not depend on it.
+SndReadText
+    xor a
+    ld (SndText),a
+    ld hl,SndLog
+    ld de,3
+    ld a,#ff
+    call SndSend
+    ret nz
+    ld hl,SndPayload
+    ld de,.prefix
+    ld b,13
+.check
+    ld a,(de)
+    cp (hl)
+    ret nz
+    inc hl
+    inc de
+    djnz .check
+.skip
+    ld a,(hl)
+    or a
+    ret z
+    inc hl
+    cp 10
+    jr nz,.skip
+    ld de,SndText
+    ld b,63
+.copy
+    ld a,(hl)
+    cp 32
+    jr c,.done
+    cp ','
+    jr nz,.put
+    push hl
+    push bc
+    push de
+    ld de,.suffix
+    ld b,7
+.match
+    ld a,(de)
+    cp (hl)
+    jr nz,.restore
+    inc hl
+    inc de
+    djnz .match
+.restore
+    pop de
+    pop bc
+    pop hl
+    jr z,.done
+    ld a,(hl)
+.put
+    ld (de),a
+    inc de
+    inc hl
+    djnz .copy
+.done
+    xor a
+    ld (de),a
+    ret
+.prefix db "player: open "
+.suffix db ", song "
+SndInfo
+    ld hl,SndText
+    ld de,Reply
+    ld b,0
+.copy
+    ld a,(hl)
+    ld (de),a
+    inc b
+    inc hl
+    inc de
+    or a
+    jr nz,.copy
+    ld a,b
+    ld (ReplyLen),a
+    xor a
+    ret
+SndText ds 64,0
+SndSong db 0
+SndLog db AYFX_P_JOB_LOG,0,0
 SndStatus
     xor a
     ld (ReplyLen),a
@@ -358,4 +520,4 @@ SndExpected db 0
 SndAnswer ds ATARI_ST_SIZE
 SndWrite db AYFX_P_SLOT_WRITE,0,0,0
 SndOffset dd 0
-    ds 512
+SndPayload ds 513

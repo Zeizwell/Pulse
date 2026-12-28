@@ -1,6 +1,17 @@
 ; PAGE_VIEW_LUT. Query replies are shared, copy before the next request.
 GSInfo
     ld a,(Format)
+    cp FMT_SNDH
+    jr nz,.gs
+    ld a,Q_SNDH_INFO
+    call Pulse_Query
+    or a
+    ret nz
+    ld de,InfoValueAt
+    ld b,InfoWidth
+    ld c,AttrTrackValue
+    jp ShortStr
+.gs
     cp FMT_MOD
     ret c
     cp FMT_S3M+1

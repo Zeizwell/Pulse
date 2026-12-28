@@ -427,9 +427,17 @@ Emit
     ld hl,Left+2
     ld a,(hl)
     or a
-    jp z,Ready
+    jr z,.finished
     dec (hl)
 .more
+    pop hl
+    ret
+.finished
+    ld hl,(TailStart)
+    ld a,h
+    or a
+    jp z,Ready
+    ld (HeaderPtr),hl
     pop hl
     ret
 

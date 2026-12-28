@@ -29,22 +29,17 @@ Check
     cp FMT_YM
     jp z,YMCheck
     ld hl,(End)
-    ld de,#7961
-    or a
-    sbc hl,de
-    jr z,.rate
-    ld hl,(End)
-    ld de,#6d79
-    or a
-    sbc hl,de
-    jr z,.rate
-    ld hl,(End)
+    ; AY/ay and YM/ym, both letters in the same case.
+    ld a,h
+    xor l
+    and #20
+    jr nz,Invalid
+    res 5,h
+    res 5,l
     ld de,#5941
-    or a
     sbc hl,de
     jr z,.rate
-    ld hl,(End)
-    ld de,#4d59
+    ld de,#4d59-#5941
     or a
     sbc hl,de
     jr nz,Invalid
@@ -78,6 +73,7 @@ Init
     ld (Limit),hl
     ld hl,0
     ld (HeaderPtr),hl
+    ld (TailStart),hl
     ld a,(NewFormat)
     cp FMT_YM
     jp z,YMInit
@@ -381,5 +377,5 @@ LoopFrame dw 0
     include "src/player/lh5.inc"
     align 512,0
 End
-    assert End <= #6000
+    assert End <= #5000
     endmodule

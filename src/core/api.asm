@@ -181,6 +181,14 @@ Query
     ret
 .sndh
     ld a,(Request)
+    ld hl,SndInfo
+    cp Q_SNDH_INFO
+    jr z,.read
+    ld hl,SndSelect
+    cp Q_SNDH_SONG
+    jr z,.read
+    cp Q_SNDH_STEP
+    jr z,.read
     cp Q_SNDH_STATUS
     ld a,ERR_DEVICE
     ret nz

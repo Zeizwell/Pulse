@@ -85,6 +85,9 @@ FMT_YM equ 17
 FMT_PSG equ 18
 FMT_SNDH equ 19
 Q_SNDH_STATUS equ #80 ; Pulse_Query: 32 bytes Atari STAT + 7 bytes JOB_STATUS
+Q_SNDH_INFO   equ #81 ; NUL-terminated author/title from the current job, up to 64 bytes
+Q_SNDH_STEP   equ #83 ; E = +1/-1, ignore steps outside song list
+Q_SNDH_SONG   equ #82 ; E = 1..songs, restart selected song, returns no data
 SND_FRAME equ 0
 SND_LENGTH equ 4
 SND_SONG equ 8

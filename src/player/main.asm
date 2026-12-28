@@ -65,6 +65,9 @@ Backend_Play
     jp z,SndPlay
     call IsAY
     jr nz,.gs
+    ld a,(ScopePhase)
+    cp ScopeDisabled
+    call z,ScopeReset
     di
     ld hl,AY_PLAY
     call AYCall

@@ -84,6 +84,16 @@ PathNames dw PathSD1,PathSD2,PathTrinity
 GsCaption db "GS:   ",0
 ChipCaption db "Chip: ",0
 NoGsLabel db "-",0
+; Decimal вызывается также из каталога и диагностики, где окно 2 занято.
+    align 256
+DecTens
+    dup 256,n
+    db '0'+(n/10)
+    edup
+DecUnits
+    dup 256,n
+    db '0'+(n%10)
+    edup
 ClassicName db "Compatible",0
 TrinityName db "Trinity",0
 ChipDual db "TS",0
@@ -97,14 +107,3 @@ FXTwo db "+FX2",0
 FXBoth db "+FX",0
 GSRowLabel db "Row: ",0
 GSBpmLabel db "BPM: ",0
-
-; Decimal вызывается также из каталога и диагностики, где окно 2 занято.
-    align 256
-DecTens
-    dup 256,n
-    db '0'+(n/10)
-    edup
-DecUnits
-    dup 256,n
-    db '0'+(n%10)
-    edup

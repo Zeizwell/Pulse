@@ -179,6 +179,23 @@ Key
     jp z,FilterMenu
     cp HK_PARENT
     jp z,Parent
+    cp #54                      ; [
+    jr z,.prevSong
+    cp #5b                      ; ]
+    jr nz,.done
+    ld e,1
+    jr .song
+.prevSong
+    ld e,-1
+.song
+    ld a,(Format)
+    cp FMT_SNDH
+    jr nz,.done
+    ld a,1
+    ld (HeaderDirty),a
+    ld a,Q_SNDH_STEP
+    jp Pulse_Query
+.done
     xor a
     ret
 PickRow

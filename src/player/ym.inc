@@ -1,6 +1,8 @@
  ; Level 0 LHA archive. Read the YM header directly from the LH5 stream.
 YMHeader equ #9e00
 HeaderPtr dw 0
+TailStart dw 0
+TailMagic db "End!"
 Fields db 0
 DataBytes dd 0
 Method db "-lh5-"
@@ -12,9 +14,8 @@ YMCheck
     or a
     sbc hl,de
     jp c,TooLarge
-    ld hl,(Length32)
+    ex de,hl
     ld de,24
-    or a
     sbc hl,de
     jp c,Invalid
     ld a,(End+20)
@@ -26,7 +27,6 @@ YMCheck
     call CompareBytes
     jp nz,Invalid
     ld a,1
-    ld b,0
     jp Pulse_RequireAY
 
 CompareBytes
@@ -79,6 +79,29 @@ YMInit
 
 ; Entered from Emit with the source pointer saved on the stack.
 YMByte
+    bit 5,h
+    jr z,.header
+    ; Extra data after the song is legal only following an exact End!.
+    push de
+    push hl
+    ld de,4
+    add hl,de
+    jr nc,.skip
+    ld de,TailMagic
+    add hl,de
+    cp (hl)
+    jp nz,Bad
+.skip
+    pop hl
+    pop de
+    inc hl
+    ld (HeaderPtr),hl
+    ld a,h
+    or l
+    jp z,Ready
+    pop hl
+    ret
+.header
     ld (hl),a
     inc hl
     ld (HeaderPtr),hl
@@ -153,7 +176,7 @@ YMByte
 
 YM5
     push bc
-    ld de,YMHeader-4
+    ld de,YMHeader
     or a
     sbc hl,de
     push hl
@@ -210,7 +233,7 @@ YM5
     add hl,hl
     rla
     edup
-    ; Allow 0..6 trailing bytes after all 16 planes (normally End!).
+    ; Compare the archive size with header + 16 planes.
     ld b,a
     ld a,(End+14)
     or a
@@ -221,24 +244,34 @@ YM5
     push af
     add hl,bc
     adc a,0
-    ld bc,2
-    add hl,bc
-    adc a,0
-    ld bc,(End+11)
-    or a
-    sbc hl,bc
     ld b,a
-    ld a,(End+13)
-    ld c,a
-    ld a,b
-    sbc a,c
-    jp nz,Bad
-    ld a,h
+    push de
+    ex de,hl
+    ld hl,(End+11)
     or a
+    sbc hl,de
+    ld a,(End+13)
+    sbc a,b
     jp nz,Bad
+    pop de
+    ld a,h
+    cp 8
+    jp nc,Bad
+    or a
+    jr nz,.extra
     ld a,l
     cp 7
+    jr c,.normal
+.extra
+    ld a,d
+    cp 15
     jp nc,Bad
+    ld hl,#fffc
+    or a
+    sbc hl,de
+    sbc hl,de
+    ld (TailStart),hl
+.normal
     pop af
     pop hl
     or a
@@ -249,8 +282,7 @@ YM5
     sbc a,0
     ld (DataBytes),hl
     ld (DataBytes+2),a
-    xor a
-    ld (DataBytes+3),a
+    ; DataBytes+3 is zero on plugin load.
 YMDescribe
     ld hl,DataBytes
     call Describe

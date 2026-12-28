@@ -1300,10 +1300,21 @@ int main(int argc,char **argv){
         sndActive=1;
         REQUIRE(api(5,0)==3&&!sndSlots);
         song[0]=0x60;memcpy(song+12,"SNDH",4);song[65548]=7;
+        byte *phase=&mem[0x19][symbol("build/pulse.sym","ScopePhase")-0x4000];
+        *phase=2;
         sndFault=1;REQUIRE(api(5,0)==8&&!sndSlots);
+        REQUIRE(!*phase);
         sndFault=0;REQUIRE(!api(5,0)&&sndSlots==2&&sndOffset==65549);
         sndFault=2;REQUIRE(api(1,0)==3&&!sndState);
         sndFault=0;REQUIRE(!api(1,0)&&sndState==1);
+        REQUIRE(!api(19,129)&&cpu.BC.B.h==15);
+        for(int i=0;i<15;i++)REQUIRE(RdZ80(cpu.HL.W+i)=="Artist - Track"[i]);
+        cpu.DE.W=4;REQUIRE(api(19,130)==3&&sndSong==1&&sndState==1);
+        call(symbol("build/view.sym","Key"),0x5b);REQUIRE(sndSong==2);
+        call(symbol("build/view.sym","Key"),0x54);REQUIRE(sndSong==1);
+        cpu.DE.W=2;REQUIRE(!api(19,130)&&sndSong==2&&sndState==1);
+        sndFault=4;cpu.DE.W=1;REQUIRE(!api(19,130)&&sndSong==1&&sndState==1);
+        REQUIRE(!api(19,129)&&cpu.BC.B.h==1);sndFault=0;
         REQUIRE(!api(19,128)&&cpu.BC.B.h==39&&RdZ80(cpu.HL.W)==50&&RdZ80(cpu.HL.W+9)==3&&RdZ80(cpu.HL.W+33)==25);
         sndFault=3;REQUIRE(api(19,128)==6&&!cpu.BC.B.h);sndFault=0;
         static byte sndSaved[16384];
@@ -1317,12 +1328,14 @@ int main(int argc,char **argv){
         REQUIRE(!api(4,0)&&sndState==1);
         REQUIRE(!api(2,0)&&!sndState);
         REQUIRE(!api(1,0)&&sndState==1);
-        byte *phase=&mem[0x19][symbol("build/pulse.sym","ScopePhase")-0x4000];
         *phase=255;
         memset(card,0,sizeof card);disk(argv[1]);
         REQUIRE(!api(6,0)&&!api(5,0)&&!sndSlots&&!sndState);
         REQUIRE(!*phase);
         sndActive=0;mem[0][0x3002]=caps;mem[0][0x3011]=mask;
+        *phase=255;
+        REQUIRE(!api(1,0)&&!*phase);
+        REQUIRE(!api(6,0));
         puts("SNDH upload / controls / rejection / cleanup OK");
     }
     if(getenv("PULSE_AS0_LIST"))checkSingleAY(getenv("PULSE_AS0_LIST"),argv[1],"AS0",getenv("PULSE_ASC_REF"),1458,0xc006,0);
