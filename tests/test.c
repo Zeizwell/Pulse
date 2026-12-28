@@ -276,6 +276,7 @@ static void disk(const char *pt){
     int count=(int)(n+511)/512;
     for(int j=0;j<count;j++)put32(fat+4*(3+j),j==count-1?0xfffffff:4+j);
     for(int j=0;j<sizeof mod;j++)mod[j]=(j*73+j/16384)&255;
+    mod[950]=1;memcpy(mod+1080,"M.K.",4);
     memcpy(dir+32,"DEMO    MOD",11);dir[43]=32;dir[58]=105;put32(dir+60,modlen);
     memcpy(dir+103*512,mod,modlen);
     memcpy(dir+64,"TRACKS     ",11);dir[75]=16;dir[90]=100;put32(fat+400,0xfffffff);
@@ -719,6 +720,18 @@ static void press(byte code){
 static void click(int x,int y){
     mem[0][0x3d11]=x;mem[0][0x3d12]=y;mem[0][0x3d20]++;mem[0][0x3d21]++;
     call(0x4003,0);frame();
+}
+static void gsScreen(void){
+    for(int tracker=1;tracker>=0;tracker--){
+        call(symbol("build/view.sym",tracker?"SelectTracker":"SelectScope"),0);
+        call(symbol("build/view.sym","Render"),0);frame();
+        REQUIRE(!memcmp(mem[front]+6*256+37,"Ch: ",4));
+        REQUIRE(!memcmp(mem[front]+9*256+17,"Pattern: ",9));
+        REQUIRE(!memcmp(mem[front]+13*256+1,tracker?"Ch Key Lv In FX":"Ch Key Lv Level",15));
+        REQUIRE(!memcmp(mem[front]+14*256+1,"01",2));
+        REQUIRE(!memcmp(mem[front]+17*256+1,"04",2));
+    }
+    puts("GS module / pattern / tracker and meters OK");
 }
 // Exercise the actual SDK entry with every legal group count. Use a stub
 // outside window 1 to map the player bank and restore the view on return.
@@ -2306,7 +2319,7 @@ int main(int argc,char **argv){
         REQUIRE(api(38,0)==0 && cpu.BC.B.h==3 && mem[0][0x30e5]==3);
         REQUIRE(!memcmp(mem[front]+256+66,"GS:   Trinity",13));
         REQUIRE(!memcmp(mem[front]+3*256+66,"Chip: TS+FX",11));
-        REQUIRE(!memcmp(mem[front]+10*256+84,"xm ",3));
+        REQUIRE(!memcmp(mem[front]+11*256+84,"xm ",3));
         REQUIRE(!memcmp(mem[front]+2*256+66,"RAM:  ",6));
         REQUIRE(!memcmp(mem[front]+2*256+72,"8192 KB",7));
         const unsigned char *attrs=mem[front]+256+128;
@@ -2347,6 +2360,9 @@ int main(int argc,char **argv){
         REQUIRE(api(26,81)==0);
         REQUIRE(api(25,0)==0 && cpu.BC.B.h==81);
         REQUIRE(api(13,1)==3);
+        dir[125*512]^=1;
+        REQUIRE(api(5,1)==3);
+        dir[125*512]^=1;
         mem[0x23][0]=0xa5;REQUIRE(api(5,1)==0);REQUIRE(mem[0x23][0]==0xa5);
         REQUIRE(api(1,0)==0 && api(14,0)==0);
         click(16,34);
@@ -2358,6 +2374,7 @@ int main(int argc,char **argv){
         REQUIRE(!memcmp(mem[front]+9*256+1,"Row: ",5));
         REQUIRE(!memcmp(mem[front]+10*256+52,"BPM: ",5));
         puts("Live master while XM playing OK");
+        gsScreen();
         printf("GS order %d row %d speed %d bpm %d\n",cpu.BC.B.h,cpu.BC.B.l,cpu.DE.B.h,cpu.DE.B.l);
         REQUIRE(api(3,0)==0 && api(4,0)==0 && api(2,0)==0);
         int r=reads;
@@ -2366,6 +2383,7 @@ int main(int argc,char **argv){
         REQUIRE(api(7,2)==0 && api(9,0)==2 && api(7,0)==0 && api(9,0)==total);
         if(argc>5)for(int k=0;k<2;k++){
             REQUIRE(api(5,3+k)==0 && api(1,0)==0);
+            gsScreen();
             REQUIRE(api(19,1)==0 && RdZ80(cpu.HL.W+1)==2+2*k);
             cpu.DE.W=1;REQUIRE(api(19,2)==0);
             cpu.DE.W=0;cpu.BC.W=0;REQUIRE(api(19,3)==0 && cpu.BC.B.h==(k?64:20));

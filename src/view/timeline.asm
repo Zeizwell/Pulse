@@ -430,11 +430,11 @@ GSProgress
     ld a,(Format)
     cp FMT_SNDH
     jp z,SndProgress
-    ld a,(TimelineVisible)
+    ld a,(TimelineDirty)
     or a
     jr z,.query
     xor a
-    ld (TimelineVisible),a
+    ld (TimelineDirty),a
     call ClearParams
 .query
     ld a,(Caps)
@@ -445,19 +445,23 @@ GSProgress
     ret nz
     ld (GSLastPosition),bc
     ld (GSLastPosition+2),de
+    ld a,1
+    ld (TimelineVisible),a
+    call GSDetails
     ld de,ParamsAt
     ld hl,OrderLabel
     ld c,AttrTrackLabel
     call PutStr
     ld de,OrderValueAt
     ld a,(GSLastPosition+1)
-    inc a
+    ld l,a
+    ld h,0
+    inc hl
     ld c,AttrTrackValue
-    call HexPair
+    call GSCount
     ld a,'/'
     call PutCh
-    ld hl,IdleHex
-    call PutStr
+    call GSOrderCount
     ld de,PatternLabelAt
     ld hl,GSRowLabel
     ld c,AttrTrackLabel

@@ -1,6 +1,8 @@
 ; Страница PAGE_VIEW_LUT. Метаданные копируем только при обновлении шапки.
 ; Первая строка — имя файла. Вторая — сведения из плагина, без обращения к SD.
 DrawTrackInfo
+    xor a
+    ld (GSChannels),a
     ld hl,TrackAt
     call ClearField
     ld hl,InfoAt
@@ -33,7 +35,7 @@ DrawTrackInfo
     call ShortStr
     call Pulse_Track
     or a
-    ret nz
+    jp nz,GSInfo
     ; IX — имя из модуля, BC — автор, если есть отдельное поле.
     push bc
     push ix

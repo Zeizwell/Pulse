@@ -193,6 +193,84 @@ GS_Fits
     ld a,ERR_TIMEOUT
     ret
 
+; Check the first EVA block before allocating a Trinity GS handle.
+GSHeader
+    ld a,(Caps)
+    and CAP_TRIN_GS
+    ret z
+    ld hl,(BlockSize)
+    ld a,(NewFormat)
+    cp FMT_XM
+    jr z,.xm
+    cp FMT_S3M
+    jr z,.s3m
+    ld de,1084
+    or a
+    sbc hl,de
+    jr c,.bad
+    ld a,(#8000+950)
+    dec a
+    cp 128
+    jr nc,.bad
+    ld de,.tags
+    ld c,4
+.tag
+    push de
+    ld hl,#8000+1080
+    ld b,4
+    call .match
+    pop de
+    ret z
+    ld hl,4
+    add hl,de
+    ex de,hl
+    dec c
+    jr nz,.tag
+.bad
+    ld a,ERR_FORMAT
+    or a
+    ret
+.xm
+    ld de,80
+    or a
+    sbc hl,de
+    jr c,.bad
+    ld hl,(#8000+68)
+    dec hl
+    ld a,h
+    or a
+    jr nz,.bad
+    ld a,l
+    cp 32
+    jr nc,.bad
+    ld hl,#8000
+    ld de,.prefix
+    ld b,17
+    jr .match
+.s3m
+    ld de,96
+    or a
+    sbc hl,de
+    jr c,.bad
+    ld a,(#8000+29)
+    cp 16
+    jr nz,.bad
+    ld hl,#8000+44
+    ld de,.magic
+    ld b,4
+.match
+    ld a,(de)
+    cp (hl)
+    jr nz,.bad
+    inc hl
+    inc de
+    djnz .match
+    xor a
+    ret
+.tags db "M.K.M!K!FLT44CHN"
+.prefix db "Extended Module: "
+.magic db "SCRM"
+
 GS_Push
     ld a,(NewFormat)
     cp FMT_SNDH
@@ -200,6 +278,8 @@ GS_Push
     ld a,(StreamOpen)
     or a
     jr nz,.send
+    call GSHeader
+    ret nz
     ld a,#30
     call GS_Command
     ret c

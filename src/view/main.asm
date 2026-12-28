@@ -706,6 +706,7 @@ PutPSG
     include "src/view/settings.asm"
     include "src/view/load_error.asm"
     include "src/view/track_info.asm"
+    include "src/view/gs_info.asm"
     assert $ <= ViewWindow3
     savebin "build/view_lut.bin",ViewLutBase,$-ViewLutBase
 
