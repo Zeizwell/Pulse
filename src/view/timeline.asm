@@ -14,7 +14,7 @@ TimelineDue
     cp FMT_SNDH
     jr z,.poll
     ld a,(Caps)
-    and CAP_TRIN_GS
+    and CAP_GS
     ret z
 .poll
     ld a,(SV_FRAMES)
@@ -438,7 +438,7 @@ GSProgress
     call ClearParams
 .query
     ld a,(Caps)
-    and CAP_TRIN_GS
+    and CAP_GS
     ret z
     call Pulse_Position
     or a

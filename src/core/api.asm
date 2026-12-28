@@ -155,6 +155,14 @@ Query
     jr z,.sndh
     call IsAY
     jp z,AYQuery
+    ld a,(GS_Kind)
+    cp GS_CLASSIC
+    jr nz,.packet
+    ld a,(Format)
+    cp FMT_MOD
+    ld hl,ClassicQuery
+    jr z,.read
+.packet
     ld a,(Caps)
     and CAP_PLAYER
 .unsupported
@@ -207,7 +215,7 @@ Position
     call IsAY
     jp z,AYPosition
     ld a,(Caps)
-    and CAP_TRIN_GS
+    and CAP_GS
     jr z,.unsupported
     ld hl,GS_Position
     call Backend_Call

@@ -200,7 +200,8 @@ GS_Fits
 GSHeader
     ld a,(Caps)
     and CAP_TRIN_GS
-    ret z
+    jp z,ClassicInit
+.check
     ld hl,(BlockSize)
     ld a,(NewFormat)
     cp FMT_XM
@@ -294,6 +295,9 @@ GS_Push
     call GS_Command
     ret c
 .send
+    ld a,(GS_Kind)
+    cp GS_CLASSIC
+    call z,ClassicCache
     ld hl,#8000
     ld de,(BlockSize)
 .byte
@@ -360,4 +364,5 @@ GS_Position
     ld a,ERR_TIMEOUT
     ret
 
+    include "src/player/classic.inc"
     include "sdk/trinity_gs.asm"

@@ -27,6 +27,7 @@ static unsigned read24(word a){return mem[0][a]+256u*mem[0][a+1]+65536u*mem[0][a
 static int ayMask, fmMask, statusRead, badFX, fxBusy, fxIndex[2];
 static byte card[8192*512],mod[2700001];
 static int modlen=19001;
+static int classicFault;
 #define REQUIRE(x) do {if(!(x)){printf("FAIL line %d: %s PC=%04x AF=%04x pages=%x,%x,%x,%x reads=%d\n",__LINE__,#x,cpu.PC.W,cpu.AF.W,page[0],page[1],page[2],page[3],reads);exit(1);}}while(0)
 byte RdZ80(word a){return mem[page[a>>14]][a&16383];}
 static int compareFT,ftCount;
@@ -248,6 +249,13 @@ void OutZ80(word p,byte v){
     if((byte)p==0xbb && available){
         if(v==0x17)peekWait=1;
         if(v==0x23){ready=1;gsdata=31;}
+        if(v==0x60||v==0x61||v==0x67||v==0x68){
+            ready=1;gsdata=v==0x60?0:v==0x61?60:v==0x67?6:125;
+        }
+        if(v==0x63||v==0x64){
+            memReply=v==0x63?0xff3c8030u:0x00a010c0u;
+            ready=1;capBytes=classicFault&&v==0x64?3:4;
+        }
         if(v==0x20 || (v==0x21 && !noFree)){
             memReply=v==0x20?gsTotal:gsFree;
             ready=1;capBytes=3;
@@ -276,7 +284,7 @@ static void disk(const char *pt){
     int count=(int)(n+511)/512;
     for(int j=0;j<count;j++)put32(fat+4*(3+j),j==count-1?0xfffffff:4+j);
     for(int j=0;j<sizeof mod;j++)mod[j]=(j*73+j/16384)&255;
-    mod[950]=1;memcpy(mod+1080,"M.K.",4);
+    mod[950]=1;mod[952]=14;memcpy(mod+1080,"M.K.",4);
     memcpy(dir+32,"DEMO    MOD",11);dir[43]=32;dir[58]=105;put32(dir+60,modlen);
     memcpy(dir+103*512,mod,modlen);
     memcpy(dir+64,"TRACKS     ",11);dir[75]=16;dir[90]=100;put32(fat+400,0xfffffff);
@@ -2265,6 +2273,18 @@ int main(int argc,char **argv){
     mem[0x23][0]=0xa5;REQUIRE(api(5,1)==0);REQUIRE(mem[0x23][0]==0xa5);
     REQUIRE(seen==modlen && !stream);
     REQUIRE(api(1,0)==0&&playing);
+    REQUIRE(!api(19,1)&&cpu.BC.B.h==36&&RdZ80(cpu.HL.W+2)==4);
+    cpu.DE.W=31;REQUIRE(!api(19,2)&&RdZ80(cpu.HL.W+2)==mod[920]);
+    cpu.DE.W=0x3c00;cpu.BC.W=0;
+    REQUIRE(!api(19,3)&&cpu.BC.B.h==20&&RdZ80(cpu.HL.W+1)==14);
+    for(int j=0;j<16;j++)REQUIRE(RdZ80(cpu.HL.W+4+j)==mod[16380+j]);
+    cpu.DE.W=0x4000;REQUIRE(api(19,3)==3&&!cpu.BC.B.h);
+    REQUIRE(!api(14,0)&&cpu.BC.W==60&&cpu.DE.W==0x067d);
+    cpu.DE.W=0;REQUIRE(!api(19,4)&&cpu.BC.B.h==30);
+    REQUIRE(RdZ80(cpu.HL.W+6)==48&&RdZ80(cpu.HL.W+7)==64&&RdZ80(cpu.HL.W+12)==127);
+    classicFault=1;cpu.DE.W=0;REQUIRE(api(19,4)==6&&!cpu.BC.B.h);classicFault=0;
+    gsScreen();
+    puts("Classic MOD / live channels / split row / timeout OK");
     REQUIRE(api(3,0)==0&&!playing);
     REQUIRE(api(4,0)==0&&playing);
     REQUIRE(api(2,0)==0&&!playing);
@@ -2274,10 +2294,17 @@ int main(int argc,char **argv){
         byte *dir=card+833*512;
         int count=(modlen+511)/512;
         put32(dir+60,modlen);dir[58]=127;
+        mod[952]=i==2?127:14;
         memcpy(dir+125*512,mod,modlen);
         for(int j=0;j<count;j++)put32(card+33*512+4*(127+j),j==count-1?0xfffffff:128+j);
         REQUIRE(api(6,0)==0);
         REQUIRE(api(5,1)==0 && seen==modlen && !stream);
+        cpu.DE.W=0x3f00;cpu.BC.W=0;
+        if(!i){REQUIRE(api(19,3)==3);}
+        else{
+            REQUIRE(!api(19,3)&&RdZ80(cpu.HL.W+1)==mod[952]);
+            for(int j=0;j<16;j++)REQUIRE(RdZ80(cpu.HL.W+4+j)==mod[1084+mod[952]*1024+1008+j]);
+        }
         REQUIRE(mem[0x23][0]==0xa5);
         printf("Single buffer / %d bytes OK\n",modlen);
     }

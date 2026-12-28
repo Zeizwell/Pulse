@@ -165,5 +165,5 @@ Pulse_Border equ PULSE_API+117 ; A индекс цвета 0..15 из ThemeText
     call Pulse_Border
     pop af
     endm
-Pulse_Position equ PULSE_API+42 ; A=0, B=позиция, C=строка, D=скорость, E=BPM (Trinity GS)
+Pulse_Position equ PULSE_API+42 ; A=0, B=позиция, C=строка, D=скорость, E=BPM (GS)
 Pulse_Type equ PULSE_API+39 ; A индекс -> A формат или 0
