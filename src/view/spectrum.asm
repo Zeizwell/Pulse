@@ -14,71 +14,55 @@ SpectrumAY
     ld (BandTick),a
     cp c
     jr z,.same
-.elapsed
-    ; 20 чередующихся полос за кадр. Каждая полоса посещается через три
-    ; тика. Вход читается и очищается прямо при выводе, без общего LDIR.
-    ld a,(BandPhase)
-    inc a
-    cp 3
-    jr c,.phase
-    xor a
-.phase
-    ld (BandPhase),a
+    ; Все каналы и столбцы относятся к одному опубликованному тику.
     pop hl
-    ld a,(hl)
+    ld e,(hl)
     ld bc,AyRegs-AyData
     add hl,bc
     push hl
     pop iy
-    push af
+    ; Одна подмена страницы на весь тик, в том числе в TurboSound.
+    SETPAGE2 PAGE_SPECTRUM
+    push de
     ld a,(BandShapes)
     call SpectrumChip
-    pop af
-    cp 2
-    jp nz,SpectrumDraw
+    pop de
+    dec e
+    jr z,.ready
     ld de,14
     add iy,de
     ld a,(BandShapes+1)
     call SpectrumChip
+.ready
+    RESTPAGE2
     jp SpectrumDraw
 .same
     pop hl
     ret
 
+; IY -> R0, A = форма огибающей. Окно 2 = PAGE_SPECTRUM.
 SpectrumChip
-    push iy
+    ; Разворачиваем три канала. IY остаётся на R0, IX не нужен.
     push af
-    ld a,(iy+7)
-    ld (MixBits),a
-    ld b,3
-    push iy
-    pop ix
-.next
-    ld hl,MixBits
-    srl (hl)
-    jr c,.advance
-    ld a,(iy+8)
+    dup 3,voice
+    bit voice,(iy+7)
+    jr nz,2F
+    ld a,(iy+8+voice)
     and 31
-    jr z,.advance
+    jr z,2F
     cp 16
-    jr c,.fixed
-    ld a,16                     ; отдельный коэффициент тона под огибающей
-.fixed
-    push bc
+    jr c,1F
+    ld a,16                     ; тон под огибающей
+1
     ld b,a
-    ld a,(ix+1)
+    ld a,(iy+2*voice+1)
     and 15
     ld h,a
-    ld l,(ix+0)
+    ld l,(iy+2*voice)
     call SpectrumPeriod
-    pop bc
-.advance
-    inc iy
-    inc ix
-    inc ix
-    djnz .next
+2
+    edup
     pop af
-    pop iy
 
     ; Общая огибающая на чип считается один раз. Пила 8/C — P*16,
     ; треугольник A/E — P*32 в единицах периода тона. Без циклической
@@ -103,192 +87,178 @@ SpectrumChip
     or a
     ret z
     ld l,a
+    ld h,0
+    dup 4
+    add hl,hl
+    edup
     ld a,b
     cp 18
-    jr nz,.saw
-    sla l
-    ret c
-.saw
-    ld h,high ToneCoarse
-    ld a,(hl)
-    jr SpectrumAdd
+    jr nz,SpectrumPeriod
+    bit 3,h                     ; треугольник ниже шкалы после удвоения
+    ret nz
+    add hl,hl
 
-; B — индекс формы. HL — период тона.
+; HL — период тона (или эквивалент огибающей), B — номер набора.
+; Входы за шкалой отсекаются. По краям есть защитные байты.
 SpectrumPeriod
     ld a,h
-    or a
-    jr nz,.large
-    ld h,high ToneFine
+    add a,high ToneCentre
+    ld h,a
     ld a,(hl)
     cp BandCount
     ret nc
-    jr SpectrumAdd
-.large
-    ld a,l
-    and 15
+    add a,BandX-1
     ld e,a
-    ld a,l
-    xor e
-    or h
-    rrca
-    rrca
-    rrca
-    rrca
-    ld l,a
-    ld h,high ToneThreshold
-    ld a,e
-    cp (hl)
-    ld h,high ToneCoarse
-    ld a,(hl)
-    jr c,SpectrumAdd
-    dec a
-SpectrumAdd
-    ld c,a
-    ; F — полная шкала. Запомнить основной тон независимо от фазы вывода.
-    ; Повторный F до отрисовки той же полосы не накапливается.
-    ld a,b
-    cp 15
-    jr nz,.partials
-    ld a,c
-    add a,BandX
-    ld l,a
-    ld h,high BandInput
-    ld (hl),BandFullTone
-.partials
-    ; (фаза - полоса + 2) mod 3, с запасом 60 для беззнакового индекса.
-    ld a,(BandPhase)
-    add a,BandCount
-    sub c
-    ld l,a
-    ld h,high BandOffset
+    ld d,high BandInput
+    set 4,h                     ; ToneFraction
     ld a,b
     add a,a
-    add a,(hl)
-    ld l,a
-    ld h,high BandRows
-    ld e,(hl)
-    inc hl
-    ld d,(hl)
-    ld h,high BandInput
-.sum
+    add a,a
+    add a,a
+    or (hl)
+    ld c,a
+    ; Пока HL указывает в банк периодов, забираем позицию обертона.
+    set 5,h                     ; ToneSecond для пилы
+    ld a,b
+    cp 17
+    jr z,.harmonic
+    res 4,h                     ; ToneThird для меандра и треугольника
+.harmonic
+    ld b,(hl)
+    ld l,c
+    ld h,high BandWeight0
+    dup 4
     ld a,(de)
-    cp 255
-    ret z
-    add a,c
-    ld l,a
-    inc de
-    ld a,(de)
     add a,(hl)
-    ld (hl),a
-    inc de
-    jr .sum
-
-; Динамика в тиках AY. При падении пик держится 10 тиков, потом ускоряется.
-; E — экранная колонка и индекс во всех плоскостях состояния.
-SpectrumDraw
-    ld a,(BandPhase)
+    ld (de),a
+    inc e
+    inc h
+    edup
+    ld a,b
+    cp BandCount
+    ret nc
     add a,BandX
     ld e,a
-    ld d,high (BandStart+3*TextStride)
-.column
+    ld a,(de)
+    add a,(hl)                  ; BandOvertone, тот же индекс
+    ld (de),a
+    ret
+    assert BandOvertone == BandWeight0+4*256
+    assert ToneCentre == ViewLutBase && ToneFraction == (ToneCentre | (1<<12))
+    assert ToneThird == (ToneCentre | (1<<13)) && ToneSecond == (ToneThird | (1<<12))
+
+ ; Пик держим 10 тиков, затем один шаг на каждые два тика.
+BandHoldTicks equ 10
+BandDropTicks equ 2
+SpectrumDraw
+    ld de,BandStart+3*TextStride
+    assert BandCount % 6 == 0
+.group
+    dup 6
+    ; Пустая полоса с нулевым пиком не требует записи в экран.
     ld l,e
     ld h,high BandInput
     ld a,(hl)
+    or a
+    jr nz,1F
+    inc h
+    cp (hl)
+    jr z,9F
+    ; Нет входа. Столбик убывает, пик заведомо выше нового уровня.
+    inc h
+    ld c,(hl)
+    cp c
+    jr z,2F
+    ld a,c
+    dec a
+    ld (hl),a
+2
+    ld b,a
+    jp 4F
+1
     ld (hl),0
     ld l,a
     ld h,high BandScale
-    ld b,(hl)
+    ld a,(hl)
     ld l,e
-    ld h,high BandLevel
-    ld a,(hl)
-    sub 2                       ; спад на 2 пикселя за 3 тика
-    jr c,.level
-    cp b
-    jr c,.level
+    ld h,high BandState
+    ; B = новая высота, C = прежняя. Атака сразу, спад на пиксель.
+    ld c,(hl)
+    cp c
+    jp nc,3F
+    ld a,c
+    dec a
+3
+    ld (hl),a
     ld b,a
-.level
-    ld (hl),b
-    inc h
-    ld a,(hl)
-    cp b
-    jr c,.new
-    jr z,.new
-    ld c,a
-    inc h
-    ld a,(hl)
-    add a,3
+    dec h
+    cp (hl)
+    jp c,4F
+    ; Повторный удар той же высоты заново запускает удержание.
     ld (hl),a
-    sub PeakHold+1
-    jr c,.paint
-    srl a
-    srl a
-    inc a
-    ld h,a
-    ld a,c
-    sub h
-    jr c,.new
-    cp b
-    jr c,.new
-    ld c,a
+    ld h,high BandDelay
+    ld (hl),BandHoldTicks+BandDropTicks
+    cp c
+    jr z,9F
+    jr 6F
+4
+    ld h,high BandDelay
+    dec (hl)
+    jr nz,5F
+    ld (hl),BandDropTicks
     ld h,high BandPeak
-    ld (hl),a
-    jr .paint
-.new
+    dec (hl)
+    ld a,(hl)
+    jr 6F
+5
+    cp c
+    jr z,9F
     ld h,high BandPeak
-    ld (hl),b
-    inc h
-    ld (hl),0
-    ld c,b
-.paint
-    ; Одна выборка четырёх готовых знаков. Высота выбирает страницу,
-    ; пик — смещение в ней. Адресное окно 2 подключено в Render.
-    ld a,high BandTiles
-    add a,b
-    ld h,a
-    ld a,c
-    add a,a
-    add a,a
+    ld a,(hl)
+6
+    ; A = пик. Выбираем сразу четыре готовых знака по паре (A,B).
     ld l,a
-    dup 4
+    ld h,high BandTileLo
+    ld a,(hl)
+    add a,b
+    inc h
+    ld h,(hl)
+    ld l,a
+    dup 3
     ld a,(hl)
     ld (de),a
-    inc l
+    inc h
     dec d
     edup
-    ld d,high (BandStart+3*256)
+    ld a,(hl)
+    ld (de),a
+    ld d,high (BandStart+3*TextStride)
+9
+    inc e
+    edup
     ld a,e
-    add a,3
-    ld e,a
     cp BandX+BandCount
-    jp c,.column
+    jp c,.group
     ret
 
 SpectrumClear
     xor a
     ld hl,BandInput
     ld de,BandInput+1
-    ld bc,BandAge+BandX+BandCount-BandInput-1
+    ld bc,BandDelay+BandX+BandCount-BandInput-1
     ld (hl),a
     ldir
-    ld a,2
-    ld (BandPhase),a
     ld a,#ff
     ld (BandTick),a
-    ld de,BandStart
+    ld de,BandWellStart
     ld hl,BandColors
     dup 4
-    ld b,BandCount
+    ld b,PatternWidth
     ld c,(hl)
     call Spaces
     inc hl
     inc d
-    ld e,BandX
+    ld e,PatternX
     edup
-    ; Деления на нижней строке. Начала октав через 7,5 колонки.
-    ld hl,OctaveScale
-    ld c,InkOctave
-    jp PutStr
-OctaveScale
-    db "C-1     C-2    C-3     C-4    C-5     C-6    C-7     C-8 B-8",0
-    assert $-OctaveScale-1 == BandCount
+    ret
     include "src/view/spectrum_tables.inc"

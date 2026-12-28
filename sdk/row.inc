@@ -27,7 +27,9 @@
 ; B бит TRACK_END при изменении. Сравнивать со своим DE, сбросить при PLAY.
 ; Все многобайтные поля младшим байтом вперёд.
 Pulse_GetRow equ PULSE_API+99 ; DE previous serial -> A status, B flags, DE serial, HL row
-Pulse_Track equ PULSE_API+102 ; A status, HL track, DE order list, IX title
+; IX — имя до 63 знаков, BC — автор до 32. Обе строки оканчиваются нулём.
+; Если отдельного поля автора в формате нет, BC указывает на пустую строку.
+Pulse_Track equ PULSE_API+102 ; A status, HL track, DE order list, IX title, BC author
 ROW_CHANGED equ 1
 
 ; Снимок. С R_CELLS идут R_CHANNELS ячеек по CELL_SIZE байт.
@@ -75,6 +77,7 @@ FX_ENVELOPE equ 8
 FX_ENV_OFF equ 9
 FX_NOISE equ 10
 FX_SKIP equ 11
+FX_RETRIGGER equ 12 ; FT1 #EF #FE, повтор огибающей со сбросом тона
 
 ; Заголовок трека. Длительность в секундах = T_TICKS / T_HZ.
 ; T_LOOP_TICKS — время от начала до точки возврата, не длина цикла.

@@ -1,130 +1,172 @@
-; TS-Conf, окно 2 = PAGE_VIEW_LUT. Пишем только в невидимый банк спрайтов.
-; Pulse_Scope даёт каналы подряд. На смешанной TS отсутствующий чип
-; оставляем прозрачным. SFILE 11..16, курсор 84 не трогаем.
-DrawScopes
-    call Pulse_Scope
-    or a
-    jp z,WaveHide
-    ld (WaveMask),a
-    ld (WaveSrc),hl
-    ld a,(WavePage)
-    xor PAGE_WAVE_A ^ PAGE_WAVE_B
-    ld (WavePage),a
-    ld (WaveDstPage),a
-    ld hl,WaveClearDMA
-    call set_ports
-    ld a,(WavePage)
-    SETPAGE3 a
-    call dma_wait
+; Z только для Scope с двумя тройками каналов.
+WaveTwoRows
     ld a,(DeckMode)
-    ld b,a
+    or a
+    ret nz
     ld a,(DeckChannels)
     cp 6
-    jr z,.mode
-    ld b,0
-.mode
-    ld a,b
-    ld (WaveNarrow),a
-    ld de,(WaveSrc)
-    ld l,0
-    ld a,(WaveMask)
-    bit 0,a
-    call nz,WaveThree
-    ld a,(WaveMask)
-    bit 1,a
-    jr z,.publish
-    ld l,3*WavePitch
-    call WaveThree
-.publish
-    RESTPAGE3
-    ld hl,WaveSat
-    ld a,(WaveNarrow)
-    or a
-    jr nz,.narrow
-    ld a,(DeckMode)
-    or a
-    jr z,.layout
-    ld hl,WaveSatWide
-    jr .layout
-.narrow
-    ld hl,WaveSatNarrow
-.layout
-    ld a,(WavePage)
-    sub PAGE_SPRITE
-    add a,a
-    or TR_PALETTE<<4
-    ld de,WaveActive
-    ld b,6
-.copy
-    push bc
-    dup 5
-    ldi
-    edup
-    ld (de),a
-    inc de
-    pop bc
-    djnz .copy
-    ld hl,WaveActive
-    jr WaveSend
-WaveHide
-    ld a,(WaveShown)
+    ret
+
+; Вход: окно 3 = скрытый текст. Запрос/приём волны выполняет ядро.
+; В стабильном кадре после приёма шрифтов нет копий или растеризации.
+DrawScopes
+    call ScopeMode
+    call Pulse_Fonts
     or a
     ret z
-    xor a
-    ld (WaveMask),a
-    ld hl,WaveEmpty
-WaveSend
-    ld a,(WaveMask)
-    ld (WaveShown),a
-    ld de,-#4000
-    add hl,de
-    ld a,l
-    ld (WaveAddrLo),a
-    ld a,h
-    ld (WaveAddrHi),a
-    ld hl,WaveDMA
-    jp set_ports
-
-; Каждому каналу отведено 32 байта строки. В Tracker на шести каналах
-; соседние X делят байт, в широком виде одна точка занимает два пикселя.
-WaveThree
-    call WaveChannel
-    call WaveChannel
-WaveChannel
-    ld a,(de)
-    or #c0
-    ld h,a
-    ld a,(WaveNarrow)
+    jp WaveLayout
+ScopeMode
+    ld a,(DeckMode)
     or a
-    jp nz,WaveThin
-    jp WaveWide
+    ld b,FontTracker3
+    jr nz,.channels
+    ld b,FontScope3
+.channels
+    ld a,(DeckChannels)
+    cp 6
+    jr nz,.start
+    inc b
+.start
+    ld a,b
+    ret
+WaveLayout
+    ld c,a
+    ld hl,WaveCache
+    ld a,(BackPage)
+    cp PAGE_TEXT
+    ld a,PAGE_WAVE_A
+    jr z,.side
+    inc hl
+    ld a,PAGE_WAVE_B
+.side
+    ld (WavePage),a
+    ld a,(hl)
+    ld (hl),c
+    xor c
+    ld (WaveRebuild),a
+    ld de,WaveSelection-WaveCache
+    add hl,de
+    ld a,(Selection)
+    jr nz,.changed
+    cp (hl)
+    ret z
+.changed
+    ld (hl),a
+    ld a,c
+    ld hl,WaveWide
+    ld d,TrackerWaveY
+    ld e,TrackerBands
+    cp FontTracker3
+    jr z,.setup
+    ld hl,WaveNarrow
+    cp FontTracker6
+    jr z,.setup
+    ld hl,WaveFull
+    ld d,ScopeSingleY
+    ld e,ScopeBands
+    cp FontScope3
+    jr z,.setup
+    ld d,ScopeUpperY
+.setup
+    ld a,h
+    and #3f
+    ld (WaveDMA+3),a
+    ld a,e
+    ld (WaveCount),a
+    ld a,d
+.loop
+    ld (WaveRow),a
+    ld a,(WaveRebuild)
+    or a
+    call nz,WaveInit
+    ; При движении курсора меняются только цвета списка.
+    ld a,(WavePage)
+    SETPAGE2 a
+    ld a,(WaveRow)
+    add a,high ViewLutBase
+    ld d,a
+    add a,high (TextBase-ViewLutBase)
+    ld h,a
+    ld l,FileAttrX
+    ld e,l
+    ld bc,FilePairCells
+    dup FilePanelW
+    ldi
+    edup
+    inc h
+    inc d
+    ld l,FileAttrX
+    ld e,l
+    dup FilePanelW
+    ldi
+    edup
+    RESTPAGE2
+    ld hl,WavePage
+    inc (hl)
+    inc (hl)
+    ld hl,WaveCount
+    dec (hl)
+    ret z
+    ld a,(WaveRow)
+    add a,WavePairRows
+    cp ScopeFirstMeterY
+    jp nz,.loop
+    ; Только в Scope 6 между тройками стоят шкалы и вторая шапка.
+    call WaveTwoRows
+    ld a,ScopeFirstMeterY
+    jp nz,.loop
+    ld a,ScopeLowerY
+    jp .loop
 
-    align 2
-WaveZero dw 0
-WaveClearDMA
-    db #1a,low (WaveZero-#4000),#1b,high (WaveZero-#4000),#1c,PAGE_VIEW
-    db #1d,0,#1e,0,#1f
-WaveDstPage db 0
-    db #26,WavePitch*6/2-1,#28,ScopeHeight-1,#27,#14,#ff
+; При смене раскладки/каталога подготовить две текстовые строки.
+; Кодировка файла произвольна, поэтому копируем его глифы в #00..#33.
+WaveInit
+    ; По 13 слов из двух строк скрытого экрана в один линейный буфер.
+    ld a,(WaveRow)
+    ld (WaveCodeDMA+3),a
+    ld a,(BackPage)
+    ld (WaveCodeDMA+5),a
+    ld hl,WaveCodeDMA
+    call set_ports
+    ; DMA переносит сразу обе строки одним линейным блоком.
+    ld a,(WaveRow)
+    ld (WaveDMA+9),a
+    ld a,(WavePage)
+    ld (WaveDMA+11),a
+    ld hl,WaveDMA
+    call set_ports
+    call dma_wait
+    SETPAGE2 PAGE_FONT
+    ld a,(WavePage)
+    inc a
+    SETPAGE3 a
+    ld ix,WaveCodes
+    ld de,ViewWindow3
+    ld bc,FilePairCells*GlyphBytes
+.glyph
+    ld l,(ix+0)
+    inc ix
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    set 7,h
+    dup GlyphBytes
+    ldi
+    edup
+    jp pe,.glyph
+    RESTPAGE3
+    RESTPAGE2
+    ret
+
+    assert low WaveWide == 0 && low WaveNarrow == 0 && low WaveFull == 0
+    assert ((FilePanelX | FilePanelW | WaveCodes) & 1) == 0
+    assert WaveCodes+FilePairCells <= ViewLutBase
+WaveCodeDMA
+    db #1a,FilePanelX,#1b,0,#1c,0
+    db #1d,low WaveCodes,#1e,high (WaveCodes-ViewBase),#1f,PAGE_VIEW
+    db #26,FilePanelW/2-1,#28,WavePairRows-1,#27,#21,#ff ; RAM, шаг 256 у источника
 WaveDMA
-    db #1a
-WaveAddrLo db 0
-    db #1b
-WaveAddrHi db 0
-    db #1c,PAGE_VIEW,#1d,WaveSlot*6,#1e,0,#1f,0
-    db #26,6*3-1,#28,0,#27,#85,#ff
-    align 2
-WaveActive ds 36,0
-WaveEmpty ds 36,0
-WaveSat
-    dup 6,i
-    db (DeckY+1+(i/3)*9)*8+12,#24,MeterX*4+(i%3)*WideStep*4,14,i*8
-    edup
-WaveSatWide
-    dup 6,i
-    db WaveTrackerY,#24,MeterX*4+(i%3)*WideStep*4,14,i*8
-    edup
-WaveSatNarrow
-    dup 6,i
-    db WaveTrackerY,#24,MeterX*4+i*ChannelStep*4,6,i*8
-    edup
+    db #1a,0,#1b,0,#1c,PAGE_VIEW_LUT
+    db #1d,0,#1e,0,#1f,0
+    db #26,255,#28,0,#27,#01,#ff

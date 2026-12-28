@@ -15,3 +15,4 @@ HK_TRACKER  equ KEY_T
 HK_SCOPE    equ #1b         ; S
 HK_PREVIOUS equ KEY_LEFT
 HK_NEXT     equ KEY_RIGHT
+HK_SETUP    equ #44         ; O - setup

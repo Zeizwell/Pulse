@@ -1,6 +1,8 @@
 // Проверка готовых банков Z80. Подменяем секторный порт, не сам FAT32.
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdint.h>
+#include <wchar.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +18,9 @@ static Z80 cpu;
 static byte mem[256][16384], page[4]={0,4,2,3};
 static int capBytes,ay,reads,stream,gsdata,ready,seen,playing,available=1,handle=1;
 static byte ayreg[2][16], chip, reg, chips=1;
-static int neogs,fxreply,fxpos;
+static int brokenSlot;
+static int fxreply,fxpos,peekLo,peekWait;
+static const char *gsBanner="1.05a";
 static unsigned gsTotal=4194304,gsFree=3145728,memReply;
 static int noFree;
 static unsigned read24(word a){return mem[0][a]+256u*mem[0][a+1]+65536u*mem[0][a+2];}
@@ -25,9 +29,14 @@ static byte card[8192*512],mod[2700001];
 static int modlen=19001;
 #define REQUIRE(x) do {if(!(x)){printf("FAIL line %d: %s PC=%04x AF=%04x pages=%x,%x,%x,%x reads=%d\n",__LINE__,#x,cpu.PC.W,cpu.AF.W,page[0],page[1],page[2],page[3],reads);exit(1);}}while(0)
 byte RdZ80(word a){return mem[page[a>>14]][a&16383];}
+static int compareFT,ftCount;
+static byte ftWrites[64];
 static int r13[2],scopeReads=-1;
+static unsigned fontFirst, fontLast, fontBytes;
+static byte bootSat[512],fmAddress;
 static int front,videoWrites,flips,checkVideo,inFrame;
 void WrZ80(word a,byte v){
+    if(fmAddress==0x10 && a>=0x200 && a<0x400){bootSat[a-0x200]=v;return;}
     int bank=page[a>>14];
     if(checkVideo && (bank==16||bank==18) && (a&16383)<36*256) {
         REQUIRE(front!=bank);
@@ -38,10 +47,25 @@ void WrZ80(word a,byte v){
     mem[bank][a&16383]=v;
 }
 void PatchZ80(Z80 *r){}
+#include "sd_spi.inc"
+#include "sndh.inc"
 byte InZ80(word p){
+    if(sndActive&&p==0xfffd){
+        if(reg==0xc0)return sndReply[0]?64:0;
+        REQUIRE(reg==0xc1&&sndIndex<sizeof sndReply);
+        return sndReply[sndIndex++];
+    }
+    if(spiMode && (byte)p==0x57)return spiRead<spiSize?spiReply[spiRead++]:255;
+    // Every single glyph byte must use the exact AY register port.
+    if(cardRun && page[1]==0x19 && cpu.PC.W>fontFirst && cpu.PC.W<=fontLast){
+        REQUIRE(p==0xfffd);
+        fontBytes++;
+    }
     if(cardRun && p==0xfffd){cardRun(5);return cardRead();}
-    if(scopeReads>=0 && reg==0xc1 && p==0xfffd && cpu.PC.W>=0x8000 && cpu.PC.W<0x8100)
+    if(scopeReads>=0){
+        REQUIRE(page[1]==0x19 && p==0xfffd);
         return (byte)scopeReads++;
+    }
     if(p==0xfffd && statusRead && (fmMask&(1<<chip)))return chip?0x7f:0;
     if(p==0xfffd && (fxreply&(1<<chip))){
         if(reg==0xc0)return fxBusy?128:64;
@@ -51,13 +75,16 @@ byte InZ80(word p){
             return i==4?3:(badFX?"TRIX":"TRIN")[i];
         }
     }
+    if(p==0xfffd && (brokenSlot&(1<<chip)))return 0;
     if(p==0xfffd)return chips&&reg<16?ayreg[chip][reg]:255;
     if(tgs_in && ((byte)p==0xbb || (byte)p==0xb3))return (byte)tgs_in(p);
     if((byte)p==0xbb)return available?(ready?254:126):255;
     if((byte)p==0xb3){if(capBytes){byte v=(byte)memReply;memReply>>=8;ready=--capBytes>0;return v;} ready=0;return gsdata;}
     return 0;
 }
-static byte dma[256],sat[66],waveSat[36];
+static byte dma[256],sat[42],themeCram[128];
+static int menuEdges;
+static int frameTransfers, frameSprites;
 static int syncCopies;
 typedef struct {byte val[2][14],writes[2][14];} AyLog;
 static AyLog *trace;
@@ -78,6 +105,10 @@ static void collectRP(unsigned us){
 static int traceReg,traceChip,refMode;
 static int cycles,borderCount,borderLast,borderAt,blockT[16];
 void OutZ80(word p,byte v){
+    if(sndActive&&p==0xbffd)sndPort(v);
+    if(p==0x15af)fmAddress=v;
+    if(p==0x10af)REQUIRE(v==0);
+    if(spiMode && ((byte)p==0x57 || (byte)p==0x77)){spiWrite((byte)p,v);return;}
     if(p==0x0faf){
         REQUIRE((v&0xf0)==0xd0);
         if(borderLast)blockT[borderLast]+=cycles-borderAt;
@@ -99,43 +130,94 @@ void OutZ80(word p,byte v){
     }
     if(cardRun && (p==0xfffd || p==0xbffd)){cardRun(5);cardWrite(p==0xbffd,v);return;}
     if((byte)p==0xaf)dma[p>>8]=v;
+    if(p==0x27af && v==0x84 && dma[0x26]==63){
+        REQUIRE(inFrame && dma[0x1c]==2 && !dma[0x1a] && !dma[0x28]);
+        REQUIRE(dma[0x1d]+256*dma[0x1e]==11*32 && dma[0x1b]<0x40);
+        memcpy(themeCram,mem[2]+256*dma[0x1b],128);
+    }
     if(p==0x27af && v==1){
         int src=dma[0x1c], dst=dma[0x1f];
+        if(src==0x20 && dst==0x20){
+            REQUIRE(dma[0x1b]==23 && dma[0x1e]==23 && dma[0x1d]==128);
+            REQUIRE((dma[0x1a]==0 || dma[0x1a]==64) && dma[0x26]==31 && !dma[0x28]);
+            memcpy(mem[dst]+23*256+128,mem[src]+23*256+dma[0x1a],64);
+            return;
+        }
+        if(!src && !dst){
+            unsigned from=dma[0x1a]+256*dma[0x1b],to=dma[0x1d]+256*dma[0x1e];
+            unsigned bytes=2*(dma[0x26]+1);
+            REQUIRE(!dma[0x28] && !((from|to)&1));
+            REQUIRE(from+bytes<=16384 && to+bytes<=16384);
+            REQUIRE(from+bytes<=to || to+bytes<=from);
+            REQUIRE(bytes==52 || bytes==192 || bytes==200 || bytes==384);
+            memcpy(mem[0]+to,mem[0]+from,bytes);
+            return;
+        }
+        if(src==0x1b && dst>=64 && dst<88){
+            REQUIRE(!dma[0x1a] && !dma[0x1d] && dma[0x26]==255 && !dma[0x28]);
+            memcpy(mem[dst]+256*dma[0x1e],mem[src]+256*dma[0x1b],512);
+            return;
+        }
         REQUIRE((src==0x21&&dst==0x24)||(src==0x24&&dst==0x21));
         REQUIRE(dma[0x26]==255&&dma[0x28]<96);
         for(int j=0;j<=dma[0x28];j++)
             memcpy(mem[dst+j/32]+(j%32)*512,mem[src+j/32]+(j%32)*512,512);
     }
-    if(p==0x27af && v==0x14){
-        int dst=dma[0x1f];
-        REQUIRE((dst==9||dst==10) && dma[0x26]==95 && dma[0x28]==23);
-        int src=dma[0x1a]+256*dma[0x1b];
-        REQUIRE(!mem[4][src] && !mem[4][src+1]);
-        for(int y=0;y<24;y++)memset(mem[dst]+256*y,0,192);
+    if(p==0x27af && v==0x21){
+        int from=dma[0x1a]+256*dma[0x1b],to=dma[0x1d]+256*dma[0x1e];
+        REQUIRE(dma[0x1c]==page[3] && dma[0x1f]==4);
+        REQUIRE(dma[0x1a]==64 && !(to&1) && dma[0x26]==12 && dma[0x28]==1);
+        REQUIRE(to+52<=16384 && from+256+26<=16384);
+        for(int i=0;i<2;i++)memcpy(mem[4]+to+i*26,mem[page[3]]+from+i*256,26);
     }
-    if(p==0x27af && v==0x85 && dma[0x1c]==4 && dma[0x1d]==66){
-        REQUIRE(dma[0x26]==17 && !dma[0x1e]);
-        memcpy(waveSat,mem[4]+dma[0x1a]+256*dma[0x1b],36);
-    }else if(p==0x27af && v==0x85 && dma[0x1c]==4){
-        REQUIRE(dma[0x26]==sizeof(sat)/2-1 && !dma[0x1d] && !dma[0x1e]);
-        memcpy(sat,mem[4]+dma[0x1a]+256*dma[0x1b],sizeof sat);
+    if(p==0x27af && v==0x85 && dma[0x1c]==4){
+        byte *src=mem[4]+dma[0x1a]+256*dma[0x1b];
+        if(dma[0x1d]==sizeof sat){
+            REQUIRE(!dma[0x1e] && dma[0x26]==12*3-1);
+            frameTransfers++; frameSprites=0;
+            for(int i=0;i<12;i++,src+=6){
+                if(!(src[1]&32))continue;
+                frameSprites++;
+                int tile=src[4]+256*(src[5]&15), x=(tile%64)*8, y=(tile/64)*8;
+                int h=((src[1]&14)+2)*4;
+                REQUIRE(!src[3]); // vertical dividers only
+                int w=src[3]?40:8;
+                REQUIRE((src[3]==8 || !src[3]) && x>=288 && (x+w<=456 && y+h<=64));
+                for(int j=0;j<h;j++)for(int k=0;k<w;k++){
+                    int u=x+k,v=y+j;
+                    int line=u-288<2;
+                    int ink=(mem[8][v*256+u/2]>>((u&1)?0:4))&15;
+                    REQUIRE(ink==(line?4:0));
+                }
+            }
+        }else{
+            REQUIRE(dma[0x26]==sizeof(sat)/2-1 && !dma[0x1d] && !dma[0x1e]);
+            memcpy(sat,src,sizeof sat);
+        }
     }
-    if(p==0x27af && v==0x31 && dma[0x28]==5){
+    if(p==0x27af && v==0x31 && dma[0x1c]==0x20){
+        REQUIRE(dma[0x1f]==0x20 && dma[0x26]==12 && dma[0x28]==2);
+        REQUIRE(dma[0x1b]==6 && dma[0x1e]==6 && dma[0x1d]==192);
+        REQUIRE(dma[0x1a]<=52 && dma[0x1a]%26==0);
+        menuEdges=dma[0x1a]/26;
+        for(int row=6;row<=8;row++)
+            memcpy(mem[0x20]+row*256+192,mem[0x20]+row*256+dma[0x1a],26);
+    }else if(p==0x27af && v==0x31 && (dma[0x1c]==0x1c || dma[0x1f]==0x1c)){
         int from=dma[0x1c], to=dma[0x1f], col=dma[0x1a];
         REQUIRE((from==0x1c && to==(front^2)) || (to==0x1c && from==(front^2)));
-        REQUIRE(dma[0x26]==12 && dma[0x1b]==7 && dma[0x1e]==7 && dma[0x1d]==col);
-        for(int r=7;r<13;r++)memcpy(mem[to]+256*r+col,mem[from]+256*r+col,26);
-    }else if(p==0x27af && v==0x31 && dma[0x28]==6){
+        REQUIRE(dma[0x28]==19 && dma[0x26]==11 && dma[0x1b]==9 && dma[0x1e]==9 && dma[0x1d]==col);
+        for(int r=9;r<=9+dma[0x28];r++)memcpy(mem[to]+256*r+col,mem[from]+256*r+col,24);
+    }else if(p==0x27af && v==0x31 && dma[0x28]==8){
         REQUIRE(dma[0x1c]==(front^2) && dma[0x1f]==(front^2));
-        REQUIRE(dma[0x26]==31 && dma[0x1b]==16 && dma[0x1e]==15 && !dma[0x1a] && !dma[0x1d]);
-        for(int r=15;r<22;r++)memcpy(mem[front^2]+256*r,mem[front^2]+256*(r+1),64);
+        REQUIRE(dma[0x26]==31 && dma[0x1b]==15 && dma[0x1e]==14 && !dma[0x1a] && !dma[0x1d]);
+        for(int r=14;r<23;r++)memcpy(mem[front^2]+256*r,mem[front^2]+256*(r+1),64);
     }else if(p==0x27af && v==0x31){
         REQUIRE(dma[0x1c]==front && dma[0x1f]==(front^2));
         REQUIRE(dma[0x26]==127 && dma[0x28]==35);
         memcpy(mem[front^2],mem[front],36*256);
         syncCopies++;
     }
-    if(p==0x1af){if(checkVideo)REQUIRE(inFrame && v!=front);front=v;flips++;}
+    if(p==0x1af && !(dma[0x23]|dma[0x24])){if(checkVideo)REQUIRE(inFrame && v!=front);front=v;flips++;}
     if((byte)p==175 && p>=0x10af && p<=0x13af)page[(p>>8)-16]=v;
     if(p==0xfffd){
         if(v>=0xf0){chip=chips==2 && !(v&1);statusRead=!(v&2);}
@@ -143,19 +225,28 @@ void OutZ80(word p,byte v){
     }
     if(p==0xbffd && reg==0xc1 && v==4)fxIndex[chip]=0;
     if(p==0xbffd && reg==1 && (ayMask&(1<<chip)))v&=15;
-    if((p & 0xc0ff)==0x80fd){ay++;if(reg==13)r13[chip]++;if(chips&&reg<16)ayreg[chip][reg]=v;}
-    if((byte)p==0xfa && page[0]==0x15){
+    if((p & 0xc0ff)==0x80fd){
+        if(compareFT){REQUIRE((compareFT==2 || chip==0) && ftCount<=62);ftWrites[ftCount++]=(byte)(reg+16*chip);ftWrites[ftCount++]=v;}
+        ay++;if(reg==13)r13[chip]++;if(chips&&reg<16 && !(brokenSlot&(1<<chip)))ayreg[chip][reg]=v;}
+    if((byte)p==0xfa && page[2]==0x15 && page[1]==0x14){
         uint32_t lba=cpu.DE.W*65536u+cpu.HL.W;
         reads++;
         for(int i=0;i<512;i++) WrZ80(cpu.BC.W+i,lba<8192?card[lba*512+i]:0);
     }
     if(tgs_out && ((byte)p==0xbb || (byte)p==0xb3)){tgs_out(p,v);return;}
+    if((byte)p==0xb3 && peekWait){
+        REQUIRE(v==1 && peekLo>=0x38 && peekLo<=0x3c);
+        peekWait=0;
+        if(gsBanner){gsdata=gsBanner[peekLo-0x38];ready=1;}
+        return;
+    }
+    if((byte)p==0xb3)peekLo=v;
     if((byte)p==0xb3 && stream){
         REQUIRE(seen<modlen && mod[seen]==v);
         seen++;
     }
     if((byte)p==0xbb && available){
-        if(v==0x1d){ready=1;gsdata=neogs?0x8b:0;}
+        if(v==0x17)peekWait=1;
         if(v==0x23){ready=1;gsdata=31;}
         if(v==0x20 || (v==0x21 && !noFree)){
             memReply=v==0x20?gsTotal:gsFree;
@@ -199,12 +290,22 @@ static void bank(int n,const char*name){
 }
 static int peak;
 // PC checkpoints in the host only. No border writes or extra Z80 instructions.
-typedef struct {unsigned input,view,tail,play,publish,send,sent,spectrum,draw,end,wave,waveEnd;} Timing;
+typedef struct {unsigned input,view,tail,play,publish,send,sent,spectrum,draw,end,wave,waveEnd;
+    unsigned render,deck,levels,timeline,menu,font,fontEnd,fontCost,frameIRQ,pack,outputEnd;} Timing;
 static Timing pc,stamp;
 static int measuring;
+static unsigned ldirHits[65536],ldirBytes[65536],ldirPrev=65536;
+static int traceMoves;
 static unsigned captureAddr,captureEnd,captureStart,captureCost,opcodes;
 static void checkpoint(void){
     unsigned p=cpu.PC.W;
+    if(traceMoves){
+        if(p!=ldirPrev && RdZ80(p)==0xed && RdZ80((word)(p+1))==0xb0){
+            ldirHits[p]++;
+            ldirBytes[p]+=cpu.BC.W?cpu.BC.W:65536;
+        }
+        ldirPrev=p;
+    }
     if(page[1]==0x21 && p==captureAddr){
         captureStart=cycles;
         opcodes++;
@@ -214,28 +315,44 @@ static void checkpoint(void){
     }
     if(p<0x4000){
         if(p==pc.input)stamp.input=cycles;
+        if(p==pc.outputEnd)stamp.outputEnd=cycles;
+        if(p==pc.pack && !stamp.pack)stamp.pack=cycles;
         if(p==pc.view)stamp.view=cycles;
         if(p==pc.tail && stamp.view)stamp.tail=cycles;
         if(p==pc.publish)stamp.publish=cycles;
         if(p==pc.send){stamp.send=cycles;pc.sent=RdZ80(cpu.SP.W)+256*RdZ80(cpu.SP.W+1);}
         if(p==pc.sent && stamp.send && !stamp.sent)stamp.sent=cycles;
     }else if(page[1]==4){
+        if(p==pc.render)stamp.render=cycles;
+        if(p==pc.deck)stamp.deck=cycles;
+        if(p==pc.levels)stamp.levels=cycles;
+        if(p==pc.timeline)stamp.timeline=cycles;
+        if(p==pc.menu)stamp.menu=cycles;
         if(p==pc.wave){stamp.wave=cycles;pc.waveEnd=RdZ80(cpu.SP.W)+256*RdZ80(cpu.SP.W+1);}
         if(p==pc.waveEnd && stamp.wave && !stamp.waveEnd)stamp.waveEnd=cycles;
         if(p==pc.spectrum){stamp.spectrum=cycles;pc.end=RdZ80(cpu.SP.W)+256*RdZ80(cpu.SP.W+1);}
         if(p==pc.draw)stamp.draw=cycles;
         if(p==pc.end && stamp.spectrum && !stamp.end)stamp.end=cycles;
-    }else if(page[1]==0x21 && p==pc.play)stamp.play=cycles;
+    }else if(page[1]==0x21 && p==pc.play && !stamp.play)stamp.play=cycles;
+    else if(page[1]==0x19){
+        if(p==pc.font){
+            stamp.font=cycles;
+            pc.fontEnd=RdZ80(cpu.SP.W)+256*RdZ80(cpu.SP.W+1);
+        }else if(p==pc.fontEnd && stamp.font){
+            stamp.fontCost+=cycles-stamp.font;
+            stamp.font=0;
+        }
+    }
 }
 // Force IM1 while the PT3 decoder has the shadow registers selected.
 // The producer has not published its packet yet. No AY writes are legal.
-static unsigned injectAt;
+static unsigned injectAt, injectFont, configEntry, configCalls;
 static void interruptCapture(void){
     Z80 saved=cpu;
     byte banks[4];memcpy(banks,page,4);
     int writes=ay, fuel=50000;
     REQUIRE(cpu.IFF&IFF_1);
-    injectAt=0;
+    injectAt=injectFont=0;
     cpu.IFF&=~(IFF_1|IFF_2);
     WrZ80(--cpu.SP.W,saved.PC.B.h);
     WrZ80(--cpu.SP.W,saved.PC.B.l);
@@ -245,13 +362,38 @@ static void interruptCapture(void){
     inFrame=0;
     REQUIRE(fuel && ay==writes && !memcmp(banks,page,4));
     REQUIRE(!memcmp(&saved.AF,&cpu.AF,12*sizeof(pair)));
-    puts("IM1 during PT3 EXX / registers and mapping restored / no extra OUT OK");
+    if(banks[1]==0x19)puts("Raster IM1 during INI / registers and mapping restored OK");
+    else puts("IM1 during PT3 EXX / registers and mapping restored / no extra OUT OK");
+}
+// Fire the real IM1 vector in the SD read stub and inside the FAT code.
+// A frame must reach AY and leave the interrupted operation intact.
+static int diskInject,diskFrames;
+static void interruptDisk(void){
+    Z80 saved=cpu;
+    byte banks[4];memcpy(banks,page,4);
+    int savedAY=ay, fuel=100000;
+    unsigned tick=read24(0x3068);
+    REQUIRE((cpu.IFF&(IFF_IM1|IFF_1))==(IFF_IM1|IFF_1));
+    IntZ80(&cpu,diskFrames?0xff:0);
+    REQUIRE(cpu.PC.W==0x0038);
+    inFrame=1;
+    while(cpu.PC.W!=saved.PC.W && --fuel)ExecZ80(&cpu,1);
+    inFrame=0;
+    REQUIRE(fuel && ay>savedAY && read24(0x3068)==tick+1);
+    REQUIRE(!memcmp(banks,page,4) && cpu.SP.W==saved.SP.W);
+    REQUIRE(!memcmp(&saved.AF,&cpu.AF,12*sizeof(pair)));
+    diskFrames++;
 }
 static void run(void){
     int i;
     cycles=0;
     for(i=0;i<160000000&&cpu.PC.W!=0x3e00;i++){
+        if(diskInject && page[0]==0 && page[1]==0x14 && page[2]==0x15 &&
+           ((!diskFrames && cpu.PC.W>=0x4000 && cpu.PC.W<0x8000) ||
+            (diskFrames==1 && cpu.PC.W==0xb90c)))interruptDisk();
         if(injectAt && cpu.PC.W==injectAt && page[1]==0x21)interruptCapture();
+        if(configEntry && cpu.PC.W==configEntry && page[1]==0x19)configCalls++;
+        if(injectFont && cpu.PC.W==injectFont && page[1]==0x19)interruptCapture();
         if(measuring)checkpoint();
         cycles+=1-ExecZ80(&cpu,1);
     }
@@ -264,6 +406,13 @@ static int call(int addr,int a){
     cpu.AF.B.h=a;cpu.SP.W=0x3ffe;WrZ80(0x3ffe,0);WrZ80(0x3fff,0x3e);
     cpu.PC.W=addr;run();return cpu.AF.B.h;
 }
+static void ftReference(int addr){
+    cpu.SP.W=0x3ffe;WrZ80(0x3ffe,0);WrZ80(0x3fff,0x3e);
+    cpu.PC.W=addr;
+    for(int i=0;i<200000 && cpu.PC.W!=0x3e00;i++)ExecZ80(&cpu,1);
+    REQUIRE(cpu.PC.W==0x3e00 && cpu.SP.W==0x4000);
+    REQUIRE(page[1]==0xd0 && page[2]==0xd1 && page[3]==0xd2);
+}
 static int api(int i,int a){return call(0x3800+i*3,a);}
 static unsigned symbol(const char *path,const char *key){
     FILE *f=fopen(path,"r");REQUIRE(f);
@@ -275,120 +424,288 @@ static unsigned symbol(const char *path,const char *key){
     }
     fclose(f);REQUIRE(0);return 0;
 }
-// DrawScopes uses the same LUT window as DrawLevels. Restore window 2
-// before the regular call() checks the map and stack.
-static void waveTest(unsigned src){
+// Model line IRQs independently of the one music interrupt.
+static void interrupts(void){
+    call(0x38,0);
+    unsigned cost=cycles;
+    stamp.frameIRQ=cycles;
+    for(int i=0;dma[0x23]|dma[0x24];i++){
+        REQUIRE(i<8);
+        call(0x38,0);
+        cost+=cycles+13;
+    }
+    cycles=cost;
+}
+static void waveTest(void){
+    configEntry=symbol("build/pulse.sym","Ayfx_FontConfig");
+    configCalls=0;
+    fontFirst=symbol("build/pulse.sym","Ayfx_FontBlock.read");
+    fontLast=fontFirst+16*3;
     unsigned draw=symbol("build/view.sym","DrawScopes");
     unsigned deck=symbol("build/view.sym","DeckMode")-0x4000;
     unsigned count=symbol("build/view.sym","DeckChannels")-0x4000;
-    byte code[]={1,0xaf,0x12,0x3e,0x1b,0xed,0x79,0xcd,draw&255,draw>>8,
-                 1,0xaf,0x12,0x3e,2,0xed,0x79,0xc9};
+    unsigned active=symbol("build/pulse.sym","RasterFront");
+    unsigned pending=symbol("build/pulse.sym","RasterPending");
+    unsigned arm=symbol("build/pulse.sym","RasterArm");
+    byte code[]={1,0xaf,0x13,0x3e,16,0x32,4,0x3d,0xed,0x79,0xcd,draw&255,draw>>8,
+                 1,0xaf,0x13,0x3e,3,0x32,4,0x3d,0xed,0x79,0xc9};
     memcpy(mem[0]+0x37c0,code,sizeof code);
-    mem[4][count]=6;
+    mem[0][0x3014]=16;
+    mem[17][8*0x95]=0x56;
+    for(int y=14;y<29;y++)mem[16][256*y+65]=0x95;
     for(int t=0;t<4;t++){
-        mem[4][deck]=t&1;
-        for(int i=0;i<192;i++)mem[0][src+i]=t<2?12:((i/3+i/32)&1)*23;
-        call(0x37c0,0);
-        printf("Wave mode=%d pattern=%d %d T (no WAIT)\n",t&1,t/2,cycles);
-        int bank=8+(waveSat[5]&15)/2;
-        REQUIRE(bank==9+(t&1));
-        for(int c=0;c<6;c++){
-            REQUIRE(waveSat[c*6+1]==0x24 && waveSat[c*6+4]==8*c);
-            REQUIRE(waveSat[c*6]==((t&1)?188:124+72*(c/3)));
-            for(int x=0;x<32;x++){
-                int curr=mem[0][src+32*c+x],prev=x?mem[0][src+32*c+x-1]:curr;
-                for(int y=0;y<24;y++){
-                    byte pair=mem[bank][256*y+32*c+((t&1)?x/2:x)];
-                    int on=(y>=curr&&y<=prev)||(y>=prev&&y<=curr);
-                    int pixel=(t&1)?((x&1)?pair&15:pair>>4):pair;
-                    REQUIRE(pixel==(on?((t&1)?15:255):0));
-                }
+        mem[4][deck]=t<2;
+        mem[4][count]=t&1?6:3;
+        static const int meterX[]={5,4,4,4}, flagsX[]={16,8,15,15};
+        call(symbol("build/view.sym","MeterOrigin"),0);
+        REQUIRE(cpu.DE.W==0xc000+(t<2?28:t==3?20:27)*256+meterX[t]);
+        call(symbol("build/view.sym","MeterFlags"),0);
+        REQUIRE(cpu.DE.W==0xc000+(t==2?14:13)*256+flagsX[t]);
+        for(int j=0;j<5;j++){
+            fontBytes=0;
+            call(0x37c0,0);cardRun(20000);
+            if(j>=3 && !getenv("PULSE_OLD_SCOPE"))REQUIRE(fontBytes==(t<2?1920:5760));
+            if(j>=3)REQUIRE(mem[0][0x35ff]==(getenv("PULSE_OLD_SCOPE")?0:t+1));
+        }
+        if(getenv("PULSE_OLD_SCOPE"))return;
+        REQUIRE(configCalls==(unsigned)t+1);
+        printf("Wave mode=%d %d T (no WAIT)\n",t,cycles);
+        memcpy(mem[0]+active,mem[0]+pending,2);
+        call(arm,0);
+        int bands=t<2?2:6,w=t==1?10:20,h=t<2?32:t==2?96:48;
+        for(int b=0;b<bands;b++){
+            int y=(t<2?24:t==2?15:14)+2*b+(t==3&&b>=3?3:0);
+            REQUIRE(dma[0x23]+256*dma[0x24]==31+8*y);
+            call(0x38,0);
+            REQUIRE(dma[1]==64+2*b);
+            REQUIRE(mem[65+2*b][8]==0x56);
+            for(int k=0;k<960;k++){
+                int col=k/8%w;
+                int line=(t==3?b%3:b)*16+(k/8/w%2)*8+k%8;
+                int x=(t<2?3:2)+k/(16*w)*w+k/8%w;
+                REQUIRE(mem[64+2*b][256*(y+k/8/w%2)+x]==128+k/8);
+                int bits=col==0?0x3f:col==w-1?0xfc:255;
+                REQUIRE(mem[65+2*b][1024+k]==(line==h/2?bits:0));
+            }
+            if(b==bands-1 || (t==3 && b==2)){
+                REQUIRE(dma[0x23]+256*dma[0x24]==31+8*(y+2));
+                call(0x38,0);REQUIRE(dma[1]==16);
             }
         }
+        REQUIRE(!(dma[0x23]|dma[0x24]));
+        // Interrupt after INI, before INC B restores the high port byte.
+        call(arm,0);
+        injectFont=symbol("build/pulse.sym","Ayfx_FontBlock.read")+2;
+        cpu.IFF|=IFF_1|IFF_2;
+        memset(mem[65]+1024,0xaa,960);
+        call(0x37c0,0);
+        REQUIRE(!injectFont && dma[1]==64 && mem[0][0x35ff]==t+1);
+        for(int i=0;i<960;i++)
+            REQUIRE(mem[65][1024+i]==0);
+        while(dma[0x23]|dma[0x24])call(0x38,0);
+        cardRun(20000);
     }
-    call(symbol("build/view.sym","WaveHide"),0);
-    for(int i=0;i<36;i++)REQUIRE(!waveSat[i]);
+    // Scope 6: C2 has volume F, no tone. Enable only its noise gate.
+    // First response is still the previous frame. Top of the lower triple
+    // must then contain edges exclusively in the last 40 glyphs.
+    cardWrite(0,0xfe);cardWrite(0,6);cardWrite(1,1);
+    cardWrite(0,7);cardWrite(1,31);
+    for(int pass=0;pass<2;pass++){call(0x37c0,0);cardRun(20000);}
+    int edges=0;
+    for(int i=0;i<960;i++){
+        byte bits=mem[71][1024+i];
+        if(i<640)REQUIRE(!bits);else edges+=!!bits;
+    }
+    REQUIRE(edges>0);
+    cardWrite(0,0xfe);cardWrite(0,7);cardWrite(1,63);
+    for(int pass=0;pass<2;pass++){call(0x37c0,0);cardRun(20000);}
+    for(int i=0;i<960;i++)REQUIRE(!mem[71][1024+i]);
+    REQUIRE(configCalls==4);
+    configEntry=0;
+    puts("Exactly one FontConfig per mode OK");
+    puts("RP-AY noise gate on C2 / font blocks / disable OK");
+    memset(mem[0]+active,0,2);
+    mem[4][deck]=1;
+    memset(mem[16],0,16384);
+    mem[17][8*0x95]=0;
 }
 static void chipSweep(unsigned entry,byte shape){
-    unsigned phase=symbol("build/view.sym","BandPhase");
-    for(int i=0;i<3;i++){
-        mem[4][phase-0x4000]=i;
-        cpu.IY.W=0x8000;call(entry,shape);
-    }
+    cpu.IY.W=0xc000;call(entry,shape);
 }
 // ClockAdvance modifies digits in window 3. Temporarily use the scratch bank.
 static void clockTest(void){
     unsigned step=symbol("build/view.sym","ClockAdvance");
-    unsigned mode=symbol("build/view.sym","ClockHours")-0x4000;
-    static const char *before[]={"09:59","59:59","89:59","00:59:59","09:59:59"};
-    static const char *after[] ={"10:00","60:00","90:00","01:00:00","10:00:00"};
-    for(int i=0;i<5;i++){
-        int wide=i>=3,n=wide?8:5;
-        byte *text=mem[3]+symbol("build/view.sym",wide?"LongTimeAt":"TimeAt")-0xc000;
-        byte saved[8];memcpy(saved,text,n);memcpy(text,before[i],n);
-        mem[4][mode]=wide;
-        call(step,50);
-        REQUIRE(!memcmp(text,after[i],n));
-        memcpy(text,saved,n);
+    byte *text=mem[3]+symbol("build/view.sym","TimeAt")-0xc000;
+    byte saved[9]; memcpy(saved,text,9);
+    unsigned clock=symbol("build/view.sym","Clock");
+    unsigned samples[]={0,29999,179999,299999,300000,0xffffff};
+    for(unsigned i=0;i<sizeof samples/sizeof *samples;i++){
+        unsigned ticks=samples[i],seconds=ticks/50;
+        char expected[16];
+        cpu.HL.W=ticks&65535; cpu.DE.W=symbol("build/view.sym","TimeAt");
+        text[5]='/';
+        call(clock,ticks>>16);
+        for(int n=0;n<2;n++,seconds++){
+            if(n)call(step,50);
+            unsigned shown=seconds>5999?5999:seconds;
+            sprintf(expected,"%02u:%02u",shown/60,shown%60);
+            REQUIRE(!memcmp(text,expected,5) && text[5]=='/');
+        }
     }
-    mem[4][mode]=0;
-    puts("Clock short minutes / hours carry OK");
+    memcpy(text,saved,9);
+    puts("Clock MM:SS / rollover / 24-bit limit OK");
+}
+// Independent pitch calculation from the AY writes. Check the bottom
+// glyph of each expected bass fundamental, excluding detached peak dots.
+static unsigned lowChecks,lowMiss;
+static void testBandStates(void){
+    byte lutSave[16384], saved[16384];
+    memcpy(saved,mem[3],sizeof saved);
+    memcpy(lutSave,mem[2],sizeof lutSave);memcpy(mem[2],mem[0x1b],sizeof lutSave);
+    byte *input=mem[4]+symbol("build/view.sym","BandInput")-0x4000;
+    byte *level=mem[4]+symbol("build/view.sym","BandState")-0x4000;
+    byte *peak=mem[4]+symbol("build/view.sym","BandPeak")-0x4000;
+    int draw=symbol("build/view.sym","SpectrumDraw");
+    int clear=symbol("build/view.sym","SpectrumClear");
+    int base=symbol("build/view.sym","BandStart")-0xc000;
+    byte font[2048];
+    FILE *file=fopen("build/font.bin","rb");REQUIRE(file);
+    REQUIRE(fread(font,1,sizeof font,file)==sizeof font);fclose(file);
+    call(clear,0);
+    for(int t=0;t<=82;t++){
+        if(!t)input[2]=input[61]=24;
+        if(t==8)input[61]=24;
+        call(draw,0);
+        for(int x=2;x<=61;x+=59){
+            int tick=t-(x==61 && t>=8?8:0);
+            int bar=tick<32?32-tick:0;
+            int cap=tick<10?32:tick<74?32-(tick-10)/2:0;
+            REQUIRE(level[x]==bar && peak[x]==cap && !input[x]);
+            for(int y=0;y<32;y++){
+                int glyph=mem[3][base+x-2+(3-y/8)*256];
+                REQUIRE(!!font[glyph*8+7-y%8]==(y<bar || y+1==cap));
+            }
+        }
+    }
+    call(clear,0);
+    memcpy(mem[3],saved,sizeof saved);
+    memcpy(mem[2],lutSave,sizeof lutSave);
+    puts("Spectrum Z80 peak: hold 10, fall 1/2, retrigger, glyphs and silence OK");
+}
+static int bandFor(unsigned p){
+    const int edge[]={0,7,16,25,34,43,51,56,60};
+    double oct=log2(1750000.0/(16*32.70319566*p));
+    if(!p||oct>=8||oct<-.5)return -1;
+    if(oct<0)return 0;
+    int i=(int)oct;
+    int n=(int)floor(0.5+edge[i]+(oct-i)*(edge[i+1]-edge[i]));
+    return n>59?59:n;
+}
+static void verifyBass(const AyLog *out,unsigned tick){
+    static int shape[2],pending,base,level;
+    if(!pending){
+        pending=symbol("build/pulse.sym","PendingPage");
+        base=symbol("build/view.sym","BandStart")-0xc000;
+        level=symbol("build/view.sym","BandState")-0x4000+2;
+        for(int c=0;c<2;c++)shape[c]=mem[0][0x3094+c];
+    }
+    for(int c=0;c<2;c++){
+        const byte *r=out->val[c];
+        if(out->writes[c][13])shape[c]=r[13]&15;
+        for(int j=0;j<4;j++){
+            unsigned p;
+            if(j<3){
+                if((r[7]&(1<<j)) || !(r[8+j]&31))continue;
+                p=r[2*j]+256*(r[2*j+1]&15);
+            }else{
+                if(!((r[8]|r[9]|r[10])&16) || (shape[c]&9)!=8)continue;
+                p=(r[11]+256*r[12])*(shape[c]&2?32:16);
+            }
+            if(!p)continue;
+            int x=bandFor(p);
+            if(x<0 || x>=15)continue;
+            int page=mem[0][pending],hit=0;
+            for(int b=x?x-1:x;b<=x+1;b++){
+                int glyph=mem[page][base+3*256+b];
+                if(mem[4][level+b] && (glyph==176 || glyph>=184))hit=1;
+            }
+            lowChecks++;
+            if(!hit && lowMiss++<4)printf("Bass missing tick=%u chip=%d voice=%d period=%u bin=%d page=%d\n",tick,c,j,p,x,page);
+        }
+    }
 }
 static void spectrumTest(void){
     unsigned chipEntry=symbol("build/view.sym","SpectrumChip");
     byte *bands=mem[4]+symbol("build/view.sym","BandInput")-0x4000;
-    byte *regs=mem[2],backup[14],tone[60];
+    byte savedPage[16384];
+    memcpy(savedPage,mem[2],sizeof savedPage);
+    memcpy(mem[2],mem[0x1d],sizeof savedPage);
+    byte *regs=mem[3],backup[14],tone[60];
     memcpy(backup,regs,14);memset(regs,0,14);
     regs[0]=64;regs[7]=0x37;regs[8]=15;regs[6]=5;
     for(int i=0;i<7;i++){
-        memset(bands,0,104);
+        memset(bands,0,64);
         if(i==1)regs[7]=0x3e;
         if(i==2){regs[7]=0x36;regs[6]=29;}
         if(i==3){regs[7]=0x3f;regs[8]=16;regs[11]=4;}
         if(i==5)regs[9]=regs[10]=16;
-        cpu.IY.W=0x8000;
         chipSweep(chipEntry,i==3?8:i==4||i==5?10:15);
         int peakBin=0;
         for(int b=1;b<60;b++)if(bands[b+2]>bands[peakBin+2])peakBin=b;
         if(i==0||i==6)REQUIRE(!bands[peakBin+2]);
-        if(i==1){REQUIRE(peakBin==43 && bands[45]==24);memcpy(tone,bands+2,60);}
+        if(i==1){REQUIRE(peakBin==bandFor(64) && bands[peakBin+2]==24);memcpy(tone,bands+2,60);}
         if(i==2)REQUIRE(!memcmp(tone,bands+2,60));
-        if(i==3)REQUIRE(peakBin==43 && bands[45]==18);
-        if(i==4||i==5)REQUIRE(peakBin==35 && bands[37]==18);
+        if(i==3)REQUIRE(peakBin==bandFor(64) && bands[peakBin+2]==18);
+        if(i==4||i==5)REQUIRE(peakBin==bandFor(128) && bands[peakBin+2]==18);
     }
     byte *scale=mem[4]+symbol("build/view.sym","BandScale")-0x4000;
-    REQUIRE(scale[0]==0 && scale[24]==32);
-    for(int i=1;i<256;i++)REQUIRE(scale[i]>=scale[i-1] && scale[i]<=32);
-    memset(bands,0,104);regs[7]=0x3e;regs[8]=8;regs[9]=regs[10]=0;
+    REQUIRE(scale[0]==0 && scale[24]==scale[0]+32);
+    for(int i=1;i<256;i++)REQUIRE(scale[i]>=scale[i-1] && scale[i]<=scale[0]+32);
+    memset(bands,0,64);regs[7]=0x3e;regs[8]=8;regs[9]=regs[10]=0;
     chipSweep(chipEntry,0);
-    REQUIRE(scale[bands[45]]==7);
-    // Одиночный F должен сохраниться даже на чужой фазе. После него тишина.
-    unsigned phaseAddr=symbol("build/view.sym","BandPhase")-0x4000;
-    for(int phase=0;phase<3;phase++){
-        memset(bands,0,104);
-        mem[4][phaseAddr]=phase;
-        regs[8]=15;cpu.IY.W=0x8000;call(chipEntry,0);
-        regs[8]=0;cpu.IY.W=0x8000;call(chipEntry,0);
-        REQUIRE(scale[bands[45]]==32);
+    REQUIRE(scale[bands[2+bandFor(64)]]==scale[0]+7);
+    // Real vibrato from Chuta at 02:27. Only adjacent activity moves.
+    int last=-1, moved=0;
+    for(int period=215;period<=218;period++){
+        memset(bands,0,64);
+        regs[8]=15;regs[0]=period;
+        chipSweep(chipEntry,0);
+        int centre=bandFor(period);
+        REQUIRE(bands[2+centre]==24);
+        int left=bands[1+centre];
+        if(last>=0 && left!=last)moved=1;
+        last=left;
     }
+    REQUIRE(moved);
+    // All tone periods: no wrap, no spurious high bins at the edges.
+    for(int p=0;p<4096;p++){
+        memset(bands,0,64);regs[0]=p;regs[1]=p>>8;
+        chipSweep(chipEntry,0);
+        int centre=bandFor(p),best=0;
+        for(int j=1;j<60;j++)if(bands[j+2]>bands[best+2])best=j;
+        if(centre<0)REQUIRE(!bands[2+best]);
+        else REQUIRE(abs(best-centre)<=1 && bands[2+best]>=24);
+    }
+    puts("4096 AY pitch lookups OK");
     // Один канал: тон P=256, пила P=4. Два раздельных максимума.
-    memset(bands,0,104);memset(regs,0,14);
+    memset(bands,0,64);memset(regs,0,14);
     regs[1]=1;regs[7]=0x3e;regs[8]=16;regs[11]=4;
-    cpu.IY.W=0x8000;chipSweep(chipEntry,8);
-    REQUIRE(bands[2+28]==14 && bands[2+43]==18);
+    chipSweep(chipEntry,8);
+    REQUIRE(bands[2+bandFor(256)]==14 && bands[2+bandFor(64)]==18);
     // Крайние октавы. Низкая нота слева, высокая справа.
     for(int i=0;i<2;i++){
-        memset(bands,0,104);regs[8]=15;
+        memset(bands,0,64);regs[8]=15;
         int period=i?14:3344;
         regs[0]=period;regs[1]=period>>8;
-        cpu.IY.W=0x8000;chipSweep(chipEntry,0);
+        chipSweep(chipEntry,0);
         REQUIRE(bands[2+(i?59:0)]==24);
     }
     memcpy(regs,backup,14);
+    memcpy(mem[2],savedPage,sizeof savedPage);
     puts("Spectrum tone / noise ignored / saw x16 / triangle x32 / shared envelope OK");
 }
 static int audioT;
-static void frame(void){inFrame=1;call(0x38,0);inFrame=0;audioT=cycles;REQUIRE(api(36,0)==0);audioT+=cycles;}
+static void frame(void){inFrame=1;interrupts();inFrame=0;audioT=cycles;REQUIRE(api(36,0)==0);audioT+=cycles;}
 static void queueKey(byte code){
     int h=mem[0][0x3d1e];
     mem[0][0x3d60+h*2]=code;
@@ -403,27 +720,28 @@ static void click(int x,int y){
     mem[0][0x3d11]=x;mem[0][0x3d12]=y;mem[0][0x3d20]++;mem[0][0x3d21]++;
     call(0x4003,0);frame();
 }
-// Тест только времени передачи. Готовые байты в #C1 выдаёт модель порта.
-// Короткая развёртка, BC постоянно #FFFD. INIR менял бы старший байт порта.
+// Exercise the actual SDK entry with every legal group count. Use a stub
+// outside window 1 to map the player bank and restore the view on return.
 static void scopeCost(void){
-    byte prev=reg, backup[256]; memcpy(backup,mem[2],256);
-    byte *code=mem[2];
-    for(int i=0;i<32;i++){
-        *code++=0xed; *code++=0x78; // IN A,(C)
-        *code++=0x77; *code++=0x23; // LD (HL),A / INC HL
-    }
-    *code++=0x1d; *code++=0xc2; *code++=0; *code++=0x80; *code++=0xc9;
-    reg=0xc1;
-    int lengths[]={960,1152,1344,2016,2688};
-    for(int i=0;i<5;i++){
-        int n=lengths[i];scopeReads=0;
-        cpu.HL.W=0x9000;cpu.BC.W=0xfffd;cpu.DE.W=n/32;
+    unsigned entry=symbol("build/pulse.sym","Ayfx_FontBlock");
+    byte stub[]={1,0xaf,0x11,0x3e,0x19,0xed,0x79,0xcd,entry&255,entry>>8,
+                 1,0xaf,0x11,0x3e,4,0xed,0x79,0xc9};
+    byte backup[8192];
+    memcpy(backup,mem[2],sizeof backup);
+    memcpy(mem[2],stub,sizeof stub);
+    for(int groups=1;groups<=255;groups++){
+        scopeReads=0;
+        int length=groups*16;
+        memset(mem[2]+0xfff,0xaa,length+2);
+        cpu.HL.W=0x9000;cpu.DE.B.h=(byte)groups;
         call(0x8000,0);
-        REQUIRE(scopeReads==n);
-        for(int j=0;j<n;j++)REQUIRE(mem[2][0x1000+j]==(byte)j);
-        printf("FRAME mock #FFFD %d bytes = %d T (no WAIT)\n",n,cycles);
+        REQUIRE(scopeReads==length);
+        REQUIRE(mem[2][0xfff]==0xaa && mem[2][0x1000+length]==0xaa);
+        for(int j=0;j<length;j++)REQUIRE(mem[2][0x1000+j]==(byte)j);
     }
-    scopeReads=-1;reg=prev;memcpy(mem[2],backup,256);
+    scopeReads=-1;
+    memcpy(mem[2],backup,sizeof backup);
+    puts("SDK FontBlock groups 1..255 / strict #FFFD / bytes / bounds OK");
 }
 static int verify_events(int channels){
     int mask=0;
@@ -442,16 +760,79 @@ static int verify_events(int channels){
     return mask;
 }
 #include "compare_pt3.inc"
+#include "stc.inc"
+#include "asc.inc"
+#include "vtx.inc"
+#include "psg.inc"
 int main(int argc,char **argv){
     if(argc<2){puts("run.bat path-to-test.pt3");return 2;}
     disk(argv[1]);
-    bank(0,"build/core.bin");bank(4,"build/view.bin");bank(0x1b,"build/view_lut.bin");bank(2,"build/start.bin");
+    bank(0x20,"build/panels.bin");
+    bank(0,"build/core.bin");bank(4,"build/view.bin");bank(0x1b,"build/view_lut.bin");bank(0x1d,"build/spectrum.bin");bank(2,"build/start.bin");
     bank(0x14,"drivers/fat32/build/fat32.bin");bank(0x15,"build/fatwork.bin");
-    bank(0x1a,"build/pt.bin");bank(0x18,"build/disk.bin");bank(0x19,"build/player.bin");
+    bank(13,"build/vtx.bin");bank(12,"build/fxm.bin");bank(11,"build/psm.bin");bank(10,"build/psc.bin");bank(9,"build/pt1.bin");bank(0x16,"build/stp.bin");bank(0x17,"build/sqt.bin");bank(0x18,"build/asc.bin");bank(0x1f,"build/stc.bin");bank(0x1e,"build/ft1.bin");bank(0x1a,"build/pt.bin");bank(0x19,"build/player.bin");
     byte *port=mem[0x15]+0x3900;
-    byte stub[]={8,57,10,57,8,57,8,57,0xaf,0xc9,0xd3,0xfa,0xaf,0xc9};
+    byte stub[]={14,0xb9,10,0xb9,8,0xb9,8,0xb9,0xaf,0xc9,0xd3,0xfa,0xaf,0xc9,
+                 0x32,0x20,0xb9,0xaf,0xc9}; // SD init: record unit at #b920
     memcpy(port,stub,sizeof stub);
     ResetZ80(&cpu);memcpy(mem[0]+0x3d01,page,4);
+    {
+        byte *dir=card+833*512,*sub=dir+98*512,*file=dir+99*512;
+        unsigned entry=symbol("build/pulse.sym","ThemeLoad");
+        unsigned text=symbol("build/pulse.sym","TextPalette");
+        unsigned btn=symbol("build/pulse.sym","Tr_Colors");
+        unsigned ptr=symbol("build/pulse.sym","Spr_Pal_Data");
+        call(entry,0);
+        // Without an INI every RGB channel must use DAC bits only.
+        const unsigned palettes[]={text,btn,btn+32,ptr};
+        for(unsigned i=0;i<4;i++)for(unsigned j=0;j<16;j++){
+            const byte *q=mem[0]+palettes[i]+j*2;
+            REQUIRE(!((q[0]+256*q[1])&0x9ce7));
+        }
+        // Black well < shade < panel < highlight in the default theme.
+        REQUIRE(mem[0][text]==0x10 && mem[0][text+1]==0x42);
+        REQUIRE(mem[0][btn+2]==8 && mem[0][btn+3]==0x21);
+        REQUIRE(mem[0][btn+10]==0x18 && mem[0][btn+11]==0x63);
+        REQUIRE(mem[0][btn+12]==0x18 && mem[0][btn+13]==0x63);
+        REQUIRE(!mem[0][text+2] && !mem[0][text+3]);
+        memcpy(dir+64,"PULSE      ",11);
+        memcpy(sub+64,"PULSE   INI",11);sub[90]=101;
+        put32(card+33*512+404,0xfffffff);
+        strcpy((char*)file,"Theme=Night\r\n[Other]\nT0=5555\n[Night]\r\nT0=1234\nB1=00ab\nLF=0112\nP7=0444\nT1=8000\nT1=112Z\n[Other]\nT0=0000");
+        put32(sub+92,(unsigned)strlen((char*)file));
+        call(entry,0);
+        REQUIRE(mem[0][text]==0x10 && mem[0][text+1]==0x42);
+        REQUIRE(mem[0][symbol("build/pulse.sym","ThemeCurrent")]==0);
+        memmove(file+7,file,strlen((char*)file)+1);
+        memcpy(file,"VDAC=1\n",7);
+        put32(sub+92,(unsigned)strlen((char*)file));
+        call(entry,0);
+        REQUIRE(mem[0][text]==0x34 && mem[0][text+1]==0x12 && !mem[0][text+2] && !mem[0][text+3]);
+        REQUIRE(mem[0][btn+2]==0xab && mem[0][btn+62]==0x12 && mem[0][ptr+14]==0x44);
+        memcpy(dir+64,"TRACKS     ",11);
+        unsigned current=symbol("build/pulse.sym","ThemeCurrent");
+        for(int side=0;side<2;side++){
+            byte *wc=mem[0xf7];
+            memset(wc,0,16384);
+            wc[0x1ffc]=0x41+side;
+            memcpy(wc+(side?0x2000:0x1000),"1:\\TRACKS\\\xff",11);
+            call(entry,0);REQUIRE(!mem[0][current]); // no PULSE.SPG
+            memcpy(sub+96,dir,32);memcpy(sub+96,"PULSE   SPG",11);
+            sub[64]='X';
+            call(entry,0);REQUIRE(!mem[0][current]); // no PULSE.INI
+            sub[64]='P';
+            call(entry,0);REQUIRE(mem[0][current]==2);
+            wc[side?0x2000:0x1000]='3';
+            call(entry,0);REQUIRE(!mem[0][current]); // NeoGS is not SD-ZC
+            memset(sub+96,0,32);
+        }
+        memset(mem[0xf7],0,16384);
+        puts("WC both panels / SPG + INI OK");
+        bank(0,"build/core.bin");memcpy(mem[0]+0x3d01,page,4);
+        memcpy(sub+64,dir,32);
+        memset(file,0,512);put32(card+33*512+404,0);
+        puts("Theme / FAT32 / defaults / four palettes OK");
+    }
     REQUIRE(api(12,0)==3);
     REQUIRE(api(0,0)==0 && api(1,0)==1);
     available=0;chips=0;
@@ -461,6 +842,15 @@ int main(int argc,char **argv){
     REQUIRE(ayreg[0][0]==12&&ayreg[1][0]==34&&chip==0);
     // #FF и #FE могут отвечать по-разному. Детект не трогает R13.
     int shapes=r13[0]+r13[1];
+    brokenSlot=1;
+    REQUIRE(!api(16,0) && !(mem[0][0x3002]&48));
+    REQUIRE(!memcmp(mem[0]+0x30fb,"\0\0\xaa\x55\0",5));
+    brokenSlot=2;
+    REQUIRE(!api(16,0) && (mem[0][0x3002]&48)==16);
+    REQUIRE(!memcmp(mem[0]+0x30fb,"\x55\xaa\0\0\xaa",5));
+    brokenSlot=0;
+    chips=1;REQUIRE(!api(16,0) && (mem[0][0x3002]&48)==16 && mem[0][0x30ff]==0x55);
+    puts("AY slots / missing FF, missing FE, alias OK");
     ayreg[0][1]=7;ayreg[1][1]=10;
     chips=0;
     REQUIRE(api(16,0)==0 && mem[0][0x3009]==0);
@@ -514,36 +904,33 @@ int main(int argc,char **argv){
             mem[0][0x3000]=2;mem[0][0x3001]=1;mem[0][0x3060]=2;
             cardWrite(0,0xfe);cardWrite(0,7);cardWrite(1,63);
             cardWrite(0,10);cardWrite(1,15);
-            for(int i=0;i<4;i++){call(pump,0);cardRun(20000);}
-            if(getenv("PULSE_OLD_SCOPE")){
-                REQUIRE(api(40,0)==0);
-                puts("Z80 Pulse_Scope: old firmware safely ignored");
-            }else{
-                printf("Z80 Pulse_Scope: pump %d T (no WAIT)\n",cycles);
-                REQUIRE(api(40,0)==3 && cpu.BC.W==0x2018);
-                unsigned y=cpu.HL.W;
-                REQUIRE(mem[0][y]==12 && mem[0][y+160]==0 && mem[0][y+191]==0);
-                waveTest(y);
-                mem[0][0x3060]=1;
-                for(int i=0;i<2;i++){call(pump,0);cardRun(20000);}
-                REQUIRE(api(40,0)==1 && cpu.HL.W==y);
-                puts("Z80 Pulse_Scope through Trinity SDK: 192 and 96 bytes OK");
-            }
+            waveTest();
             mem[0][0x3000]=0;call(pump,0);REQUIRE(api(40,0)==0);
             mem[0][0x3001]=0;mem[0][0x3060]=0;
-            puts("Z80 Pulse_Scope stop OK");
+            puts("Z80 Pulse_Fonts stop OK");
         }
         rpRun=cardRun;
         cardRun=NULL; // поток watchdog DLL живёт до завершения процесса
     }
     chips=2;fxreply=1;fxpos=0;
     REQUIRE(api(16,0)==0 && api(0,0)==0 && cpu.BC.B.l==112 && fxpos==5);
-    fxreply=0;chips=0;available=1;neogs=1;
-    REQUIRE(api(16,0)==0 && api(15,0)==0 && RdZ80(cpu.HL.W+1)==2 && RdZ80(cpu.HL.W)==1);
-    puts("Trinity AY independent / NeoGS compatible OK");
-    REQUIRE(api(38,0)==0 && cpu.BC.B.h==2 && cpu.BC.B.l==31);
+    fxreply=0;chips=0;available=1;
+    REQUIRE(api(16,0)==0 && api(15,0)==0 && RdZ80(cpu.HL.W+1)==1 && RdZ80(cpu.HL.W)==1);
+    REQUIRE(!strcmp((char*)&mem[0][0x3280],"1.05a"));
+    REQUIRE(api(38,0)==0 && cpu.BC.B.h==1 && cpu.BC.B.l==31);
     REQUIRE(read24(cpu.HL.W)==gsTotal && read24(cpu.DE.W)==gsFree);
-    neogs=0;chips=1;
+    gsBanner="1.05b";
+    REQUIRE(api(16,0)==0 && !strcmp((char*)&mem[0][0x3280],"1.05b"));
+    gsBanner="1.08 ";
+    REQUIRE(api(16,0)==0 && !strcmp((char*)&mem[0][0x3280],"1.08"));
+    gsBanner="1.0X ";
+    REQUIRE(api(16,0)==0 && !mem[0][0x3280]);
+    gsBanner="1.05a";
+    REQUIRE(api(16,0)==0 && mem[0][0x3280]);
+    gsBanner=NULL;
+    REQUIRE(api(16,0)==0 && !mem[0][0x3280] && mem[0][0x3003]==1);
+    gsBanner="1.05a";chips=1;
+    puts("GS ROM 1.05a / 1.05b / 1.08 / invalid / timeout OK");
     gsTotal=114688;gsFree=65537;
     REQUIRE(api(16,0)==0 && api(38,0)==0 && cpu.BC.B.h==1);
     REQUIRE(read24(cpu.HL.W)==gsTotal && read24(cpu.DE.W)==65537 && mem[0][0x30e5]==3);
@@ -565,11 +952,123 @@ int main(int argc,char **argv){
         memset(card,0,sizeof card);disk(argv[7]);
     }
     REQUIRE(api(6,0)==0);
+    REQUIRE(port[32]==0);
+    REQUIRE(!api(6,1) && port[32]==1);
+    REQUIRE(!api(6,0) && port[32]==0);
+    port[17]=0x3e;port[18]=0xe1;port[19]=0xb7;port[20]=0xc9; // LD A,E1 / OR A / RET
+    REQUIRE(api(6,0)==2 && mem[0][0x30f9]==1 && mem[0][0x30fa]==0xe1);
+    memcpy(port,stub,sizeof stub);
+    REQUIRE(!api(6,0));
+    puts("FAT32 / SD1 + SD2 selection / SD timeout OK");
+    bank(0x15,"build/fatwork.bin");
+    for(spiMode=1;spiMode<=2;spiMode++){
+        spiUnit=spiMode-1;
+        REQUIRE(!api(6,spiUnit) && api(9,0)==3);
+        REQUIRE(!api(17,0) && !api(2,0));
+    }
+    spiMode=2;spiFault=1;
+    REQUIRE(api(6,spiUnit)==2 && mem[0][0x30f9]==2);
+    spiMode=spiFault=0;
+    memcpy(port,stub,sizeof stub);
+    REQUIRE(!api(6,0));
+    puts("FAT32 / SD-ZC SPI SDSC SDHC CRC16 OK");
     printf("FAT entries %d\n",api(9,0));
     REQUIRE(api(9,0)==3);
     REQUIRE(api(7,2)==0 && api(9,0)==2);
     REQUIRE(api(7,0)==0 && api(9,0)==3);
     puts("FAT32 root / subdirectory / parent OK");
+    // A fragmented directory crossing the 4K descriptor boundary and many NXTBU refills.
+    {
+        static byte backup[sizeof card];
+        memcpy(backup,card,sizeof card);
+        byte *fat=card+33*512;
+        for(int s=0;s<1025;s++){
+            int cluster=s?6000+s:2;
+            put32(fat+4*cluster,s==1024?0xfffffff:6001+s);
+            byte *dir=card+(831+cluster)*512;
+            memset(dir,0,512);
+            for(int i=0;i<16 && s*16+i<16384;i++){
+                byte *entry=dir+32*i;
+                sprintf((char*)entry,"T%07dPT3",s*16+i);
+                entry[11]=32;entry[26]=3;
+                memcpy(entry+28,backup+833*512+28,4);
+            }
+        }
+        REQUIRE(!api(6,0));
+        REQUIRE(api(9,0)==255 && cpu.HL.W==16384);
+        for(int i=0;i<16384;i++){
+            char expected[32];sprintf(expected,"t%07d.pt3",i);
+            cpu.HL.W=i;api(43,0);
+            if(strcmp((char*)mem[0]+cpu.HL.W+1,expected))printf("mismatch %s vs %.20s\n",expected,mem[0]+cpu.HL.W+1);
+            REQUIRE(!(cpu.AF.B.l&1) && !strcmp((char*)mem[0]+cpu.HL.W+1,expected));
+        }
+        cpu.HL.W=16384;api(43,0);REQUIRE(cpu.AF.B.l&1);
+        int beforeFilter=reads;
+        api(48,1);REQUIRE(cpu.HL.W==16384);
+        cpu.HL.W=16383;api(49,0);REQUIRE(cpu.HL.W==16383 && !(cpu.AF.B.l&1));
+        api(48,2);REQUIRE(!cpu.HL.W && beforeFilter==reads);
+        api(48,0);REQUIRE(cpu.HL.W==16384);
+        call(symbol("build/view.sym","Reindex"),0);
+        cpu.HL.W=16383;call(symbol("build/view.sym","SelectItem"),0);
+        call(symbol("build/view.sym","DrawRange"),0);
+        REQUIRE(!memcmp(mem[3]+(symbol("build/view.sym","RangeAt")&16383),"16384/16384",11));
+        call(symbol("build/view.sym","Next"),0);
+        REQUIRE(!call(symbol("build/view.sym","Open"),0));
+        REQUIRE(api(0,0)==2);
+        REQUIRE(!api(2,0));
+        memcpy(card,backup,sizeof card);
+        REQUIRE(!api(6,0) && api(9,0)==3);
+        puts("FAT32 / 16384 entries / open last OK");
+    }
+    if(getenv("PULSE_CORPUS")){
+        FILE *list=fopen("build/modules.lst","rb"),*out=fopen("build/results.tsv","wb");
+        REQUIRE(list && out);
+        wchar_t path[1024];
+        byte *dir=card+833*512,*fat=card+33*512;
+        for(int j=0;j<96;j++)put32(fat+4*(3+j),j==95?0xfffffff:4+j);
+        int nfiles=0,ok=0;
+        for(;;){
+            unsigned short size;
+            if(!fread(&size,2,1,list))break;
+            REQUIRE(size<1024 && fread(path,2,size,list)==size);path[size]=0;
+            FILE *f=_wfopen(path,L"rb");REQUIRE(f);
+            int n=(int)fread(dir+512,1,49153,f);fclose(f);
+            wchar_t *name=wcsrchr(path,L'\\');
+            name=name?name+1:path;
+            int len=(int)wcslen(name),parts=(len+12)/13;
+            REQUIRE(parts<16);
+            memset(dir,0,512);
+            byte *sfn=dir+parts*32;
+            memcpy(sfn,"PULSE~01PT3",11);sfn[10]=(byte)path[size-1];
+            sfn[11]=32;sfn[26]=3;put32(sfn+28,n);
+            byte sum=0;
+            for(int k=0;k<11;k++)sum=(byte)(((sum&1)<<7)+(sum>>1)+sfn[k]);
+            const int offsets[]={1,3,5,7,9,14,16,18,20,22,24,28,30};
+            for(int m=0;m<parts;m++){
+                byte *record=sfn-32*(m+1);
+                record[0]=(m+1)|(m+1==parts?64:0);record[11]=15;record[13]=sum;
+                for(int k=0;k<13;k++){
+                    int idx=m*13+k;
+                    unsigned ch=idx<=len?name[idx]:65535;
+                    record[offsets[k]]=ch&255;record[offsets[k]+1]=ch>>8;
+                }
+            }
+            int result=api(6,0);
+            if(!result)result=api(9,0)?api(17,0):100;
+            if(!result){
+                if(mem[0][0x3000]!=1)result=101;
+                for(int i=0;i<n;i++){
+                    int at=i+4096;
+                    if(mem[0x21+at/16384][at%16384]!=dir[512+i]){result=101;break;}
+                }
+            }
+            fprintf(out,"%d\t%d\t%d\t%d\n",nfiles,n,result,result==3?mem[0][0x3000+237]:0);
+            if(!result)ok++;
+            if(!(++nfiles%500))fflush(out);
+        }
+        printf("Corpus %d of %d loaded\n",ok,nfiles);
+        fclose(list);fclose(out);return 0;
+    }
     // Подменяем содержимое TUNE.PT3 только в тестовом образе FAT.
     // Проверяем полный путь Pulse_Load -> AY_CHECK, без запуска PLAY.
     {
@@ -666,7 +1165,7 @@ int main(int argc,char **argv){
         for(int c=0;c<6;c++)REQUIRE(active[c]>0);
     }
     REQUIRE(ay>before+100);
-    REQUIRE(api(6,0)==7);
+    REQUIRE(api(6,0)==0 && api(0,0)==2);
     REQUIRE(api(3,0)==0 && api(0,0)==3);
     before=ay;frame();REQUIRE(ay==before);
     REQUIRE(api(4,0)==0);frame();REQUIRE(ay>before);
@@ -721,9 +1220,9 @@ int main(int argc,char **argv){
         injectAt=symbol("build/pulse.sym","PT.PD_Save");
         for(int t=0;t<=18;t++){
             if(!t){
-                inFrame=1;call(0x38,0);inFrame=0;
+                inFrame=1;interrupts();inFrame=0;
                 int writes=ay;
-                inFrame=1;call(0x38,0);inFrame=0;
+                inFrame=1;interrupts();inFrame=0;
                 REQUIRE(ay==writes && mem[0][0x3068]==1);
                 REQUIRE(api(36,0)==0);
             }else frame();
@@ -772,12 +1271,188 @@ int main(int argc,char **argv){
         memset(card,0,sizeof card);disk(argv[1]);
     }
     puts("PT3 IM1 / pause / resume / stop OK");
+    {
+        byte caps=mem[0][0x3002],mask=mem[0][0x3011];
+        memset(card,0,sizeof card);disk(argv[1]);
+        byte *dir=card+833*512,*song=dir+512;
+        memcpy(dir+8,"SND",3);
+        for(int i=3;i<131;i++)put32(card+33*512+4*i,i+1);
+        put32(card+33*512+4*131,0xfffffff);
+        put32(dir+28,65549);
+        memset(song,0,65549);
+        REQUIRE(!api(6,0)&&api(13,0)==19);
+        mem[0][0x3002]=caps&~64;
+        REQUIRE(api(5,0)==5);
+        mem[0][0x3002]=caps|64;mem[0][0x3011]=1;
+        sndActive=1;
+        REQUIRE(api(5,0)==3&&!sndSlots);
+        song[0]=0x60;memcpy(song+12,"SNDH",4);song[65548]=7;
+        sndFault=1;REQUIRE(api(5,0)==8&&!sndSlots);
+        sndFault=0;REQUIRE(!api(5,0)&&sndSlots==2&&sndOffset==65549);
+        sndFault=2;REQUIRE(api(1,0)==3&&!sndState);
+        sndFault=0;REQUIRE(!api(1,0)&&sndState==1);
+        REQUIRE(!api(19,128)&&cpu.BC.B.h==39&&RdZ80(cpu.HL.W)==50&&RdZ80(cpu.HL.W+9)==3&&RdZ80(cpu.HL.W+33)==25);
+        sndFault=3;REQUIRE(api(19,128)==6&&!cpu.BC.B.h);sndFault=0;
+        static byte sndSaved[16384];
+        memcpy(sndSaved,mem[3],sizeof sndSaved);
+        call(symbol("build/view.sym","DrawTimeline"),0);
+        REQUIRE(!memcmp(mem[3]+symbol("build/view.sym","TimeAt")-0xc000,"00:01/00:04",11));
+        REQUIRE(!memcmp(mem[3]+symbol("build/view.sym","OrderValueAt")-0xc000,"01/03",5));
+        REQUIRE(!memcmp(mem[3]+symbol("build/view.sym","PatternValueAt")-0xc000,"50%  Peak 00%",13));
+        memcpy(mem[3],sndSaved,sizeof sndSaved);
+        REQUIRE(!api(3,0)&&sndState==2);
+        REQUIRE(!api(4,0)&&sndState==1);
+        REQUIRE(!api(2,0)&&!sndState);
+        REQUIRE(!api(1,0)&&sndState==1);
+        byte *phase=&mem[0x19][symbol("build/pulse.sym","ScopePhase")-0x4000];
+        *phase=255;
+        memset(card,0,sizeof card);disk(argv[1]);
+        REQUIRE(!api(6,0)&&!api(5,0)&&!sndSlots&&!sndState);
+        REQUIRE(!*phase);
+        sndActive=0;mem[0][0x3002]=caps;mem[0][0x3011]=mask;
+        puts("SNDH upload / controls / rejection / cleanup OK");
+    }
+    if(getenv("PULSE_AS0_LIST"))checkSingleAY(getenv("PULSE_AS0_LIST"),argv[1],"AS0",getenv("PULSE_ASC_REF"),1458,0xc006,0);
+    if(getenv("PULSE_PSG_LIST"))checkPSG(getenv("PULSE_PSG_LIST"),argv[1]);
+    if(getenv("PULSE_VTX_LIST"))checkVTX(getenv("PULSE_VTX_LIST"),argv[1],0);
+    if(getenv("PULSE_YM_LIST"))checkVTX(getenv("PULSE_YM_LIST"),argv[1],1);
+    if(getenv("PULSE_FXM_LIST"))checkSingleAY(getenv("PULSE_FXM_LIST"),argv[1],"FXM",getenv("PULSE_FXM_REF"),1297,0xc006,getenv("PULSE_FXM_LIMIT")?atoi(getenv("PULSE_FXM_LIMIT")):0);
+    if(getenv("PULSE_PSM_LIST"))checkSingleAY(getenv("PULSE_PSM_LIST"),argv[1],"PSM",getenv("PULSE_PSM_REF"),1172,0xc006,getenv("PULSE_PSM_LIMIT")?atoi(getenv("PULSE_PSM_LIMIT")):0);
+    if(getenv("PULSE_PSC_LIST"))checkSingleAY(getenv("PULSE_PSC_LIST"),argv[1],"PSC",getenv("PULSE_PSC_REF"),2987,0xc006,getenv("PULSE_PSC_LIMIT")?atoi(getenv("PULSE_PSC_LIMIT")):0);
+    if(getenv("PULSE_PT1_LIST"))checkSingleAY(getenv("PULSE_PT1_LIST"),argv[1],"PT1",getenv("PULSE_PT1_REF"),1734,0xc006,getenv("PULSE_PT1_LIMIT")?atoi(getenv("PULSE_PT1_LIMIT")):0);
+    if(getenv("PULSE_ASC_LIST"))checkSingleAY(getenv("PULSE_ASC_LIST"),argv[1],"ASC",getenv("PULSE_ASC_REF"),1458,0xc006,getenv("PULSE_ASC_LIMIT")?atoi(getenv("PULSE_ASC_LIMIT")):0);
+    if(getenv("PULSE_STP_LIST"))checkSingleAY(getenv("PULSE_STP_LIST"),argv[1],"STP",getenv("PULSE_STP_REF"),1896,0xc006,getenv("PULSE_STP_LIMIT")?atoi(getenv("PULSE_STP_LIMIT")):0);
+    if(getenv("PULSE_SQT_LIST"))checkSingleAY(getenv("PULSE_SQT_LIST"),argv[1],"SQT",getenv("PULSE_SQT_REF"),1348,0xc064,getenv("PULSE_SQT_LIMIT")?atoi(getenv("PULSE_SQT_LIMIT")):0);
+    if(getenv("PULSE_STC_LIST"))checkSoundTracker(getenv("PULSE_STC_LIST"),argv[1]);
+    if(getenv("PULSE_FTC_LIST")){
+        // Run the unmodified FT2 comparator in private banks. Compare every
+        // register write, including its order, repeated shapes and retriggers.
+        FILE *list=fopen(getenv("PULSE_FTC_LIST"),"r");REQUIRE(list);
+        char path[1024];int songs=0,total=0,maxFrame=0;
+        while(fgets(path,sizeof path,list)){
+            path[strcspn(path,"\r\n")]=0;
+            memset(card,0,sizeof card);disk(path);
+            memcpy(card+833*512+8,"FTC",3);
+            REQUIRE(api(6,0)==0 && api(5,0)==0 && api(1,0)==0);
+            REQUIRE(api(34,0)==0 && RdZ80(cpu.HL.W)==3);
+            unsigned predicted=read24(cpu.HL.W+6);
+            bank(0xd0,"build/ft1ref.bin");
+            memcpy(mem[0xd0]+4096,card+834*512,12288);
+            memcpy(mem[0xd1],card+858*512,16384);
+            memcpy(mem[0xd2],card+890*512,16384);
+            byte saved[4];memcpy(saved,page,4);
+            page[1]=0xd0;page[2]=0xd1;page[3]=0xd2;memcpy(mem[0]+0x3d01,page,4);
+            ftReference(0x4000);
+            int loop=RdZ80(0x4006)+256*RdZ80(0x4007);
+            memcpy(page,saved,4);memcpy(mem[0]+0x3d01,page,4);
+            frame(); // initial silent frame
+            int steps=0;
+            byte opening[32][64],counts[32];
+
+            for(;;){
+                REQUIRE(++steps<100000);
+                page[1]=0xd0;page[2]=0xd1;page[3]=0xd2;memcpy(mem[0]+0x3d01,page,4);
+                compareFT=1;ftCount=0;
+                ftReference(0x4003);
+                int end=RdZ80(loop),n=ftCount;
+                byte ref[64];memcpy(ref,ftWrites,n);
+                memcpy(page,saved,4);memcpy(mem[0]+0x3d01,page,4);
+                ftCount=0;frame();compareFT=0;
+                if(end){REQUIRE(mem[0][0x3000]==1);break;}
+                if(n!=ftCount || memcmp(ref,ftWrites,n)){
+                    printf("FTC divergence %s tick %d %d/%d\n",path,steps,n,ftCount);
+                    REQUIRE(0);
+                }
+                REQUIRE(mem[0][0x3000]==2);
+                if(audioT>maxFrame)maxFrame=audioT;
+                if(steps<=32){
+                    counts[steps-1]=(byte)n;
+                    memcpy(opening[steps-1],ref,n);
+                    cpu.DE.W=0;
+                    REQUIRE(api(33,0)==0 && RdZ80(cpu.HL.W+2)==3 && cpu.DE.W);
+                    unsigned row=cpu.HL.W;
+                    REQUIRE(RdZ80(row+8)==mem[0][0x3061] && RdZ80(row+9)==mem[0][0x3062]);
+                    REQUIRE(RdZ80(row+10)==mem[0][0x3063] && RdZ80(row+11)==mem[0][0x3064]);
+                    for(int ch=0;ch<3;ch++){
+                        REQUIRE(api(31,ch)==0);
+                        unsigned event=cpu.HL.W,m=RdZ80(event+4)&127;
+                        REQUIRE(m<=19);
+                        for(int j=0;j<m;j++){
+                            unsigned ofs=RdZ80(event+25+2*j)+256*RdZ80(event+26+2*j);
+                            REQUIRE(ofs<read24(0x300a));
+                            REQUIRE(card[834*512+ofs]==RdZ80(event+6+j));
+                        }
+                    }
+                }
+            }
+            if(predicted!=steps-1)printf("FTC duration %u actual %d %s\n",predicted,steps-1,path);
+            REQUIRE(predicted==steps-1);
+            REQUIRE(api(1,0)==0);
+            frame();
+            for(int t=0;t<32 && t<steps-1;t++){
+                ftCount=0;compareFT=1;frame();compareFT=0;
+                REQUIRE(ftCount==counts[t] && !memcmp(ftWrites,opening[t],ftCount));
+            }
+            REQUIRE(api(2,0)==0);
+            total+=steps-1;songs++;
+        }
+        fclose(list);REQUIRE(songs);
+        printf("FTC reference %d files %d frames / replay / rows OK, peak IRQ + pump %d T\n",songs,total,maxFrame);
+        memset(card,0,sizeof card);disk(argv[1]);
+    }
+    if(getenv("PULSE_FTC_TEST")){
+        memset(card,0,sizeof card);disk(getenv("PULSE_FTC_TEST"));
+        memcpy(card+833*512+8,"FTC",3);
+        REQUIRE(api(6,0)==0);
+        byte *ft=card+834*512;
+        const int badFields[]={0x45,0x46,0x4b,0x52,0x92,0xd4};
+        for(int k=0;k<6;k++){
+            int off=badFields[k];byte la=ft[off],ha=ft[off+1];
+            if(k==0)ft[off]=0;
+            else ft[off]=ft[off+1]=255;
+            REQUIRE(api(5,0)==3);
+            ft[off]=la;ft[off+1]=ha;
+        }
+        REQUIRE(api(5,0)==0);
+        REQUIRE(api(1,0)==0);
+        int steps=0,sound=0,shapes=r13[0];
+        while(mem[0][0x3000]==2 && steps++<50000){
+            frame();
+            sound+=!!(ayreg[0][8]|ayreg[0][9]|ayreg[0][10]);
+            if(steps==20){
+                REQUIRE(api(3,0)==0);
+                int writes=ay;
+                frame();REQUIRE(writes==ay);
+                REQUIRE(api(4,0)==0);
+            }
+        }
+        printf("FTC frames %d sound %d shapes %d\n",steps,sound,r13[0]-shapes);
+        REQUIRE(steps>20 && sound && api(0,0)==1);
+        cpu.DE.W=0; REQUIRE(api(35,0)==0 && cpu.DE.W==1);
+        for(int c=0;c<3;c++)REQUIRE(ayreg[0][8+c]==0);
+        REQUIRE(api(1,0)==0);
+        for(int n=0;n<40;n++)frame();
+        REQUIRE(api(2,0)==0);
+        memset(card,0,sizeof card);disk(argv[1]);
+    }
     if(getenv("PULSE_PT2_TEST")){
         memset(card,0,sizeof card);disk(getenv("PULSE_PT2_TEST"));
         card[833*512+10]='2';
         REQUIRE(api(6,0)==0 && api(5,0)==0 && api(1,0)==0);
-        int steps=0;
-        while(mem[0][0x3000]==2 && steps++<50000)frame();
+        REQUIRE(api(34,0)==0 && RdZ80(cpu.HL.W)==3);
+        int predicted=read24(cpu.HL.W+6);
+        int steps=0,notes=0,rows=0;unsigned serial=0;
+        while(mem[0][0x3000]==2 && steps++<50000){
+            frame();
+            cpu.DE.W=serial;
+            REQUIRE(!api(33,0));
+            if(serial!=cpu.DE.W){
+                serial=cpu.DE.W;rows++;
+                for(int ch=0;ch<3;ch++)notes+=RdZ80(cpu.HL.W+8+ch*32+4)<96;
+            }
+        }
+        printf("PT2 predicted %d steps %d rows %d notes %d\n",predicted,steps,rows,notes);
+        REQUIRE(notes && rows && predicted==steps-1);
         REQUIRE(steps>1 && api(0,0)==1);
         cpu.DE.W=0;REQUIRE(api(35,0)==0 && cpu.DE.W==1);
         for(int c=0;c<3;c++)REQUIRE(ayreg[0][8+c]==0);
@@ -788,25 +1463,133 @@ int main(int argc,char **argv){
     }
     // Запуск с нуля до HALT, реальный старт, детект, отрисовка и клавиатура.
     memset(mem[0]+0x3000,0,256);
+    if(getenv("PULSE_PT2_TEST")){
+        // Тот же PT2 запускаем через файловый список после настоящего старта.
+        memset(card,0,sizeof card);disk(getenv("PULSE_PT2_TEST"));
+        card[833*512+10]='2';
+    }
+    // Real boot via WC, with the distributed multi-sector INI in TRACKS.
+    {
+        byte *dir=card+833*512,*sub=dir+98*512,*file=dir+178*512;
+        memcpy(sub+64,"PULSE   INI",11);sub[90]=180;
+        memcpy(sub+96,dir,32);memcpy(sub+96,"PULSE   SPG",11);
+        mem[0xf7][0x1ffc]=0x41;
+        memcpy(mem[0xf7]+0x1000,"1:\\TRACKS\\\xff",11);
+        FILE *ini=fopen("assets/PULSE.INI","rb");REQUIRE(ini);
+        int size=(int)fread(file,1,4096,ini);fclose(ini);
+        REQUIRE(size>512 && size<=4096);
+        int parts=(size+511)/512;
+        for(int j=0;j<parts;j++)put32(card+33*512+720+4*j,j+1==parts?0xfffffff:181+j);
+        put32(sub+92,size);
+    }
     page[0]=254; page[1]=5; cpu.PC.W=0x8000;
     for(int i=0;i<5000000 && !(cpu.IFF&IFF_HALT);i++)ExecZ80(&cpu,1);
     REQUIRE(cpu.IFF&IFF_HALT);
     cpu.IFF&=~IFF_HALT;
+    REQUIRE(mem[0][symbol("build/pulse.sym","ThemeCurrent")]==3);
+    REQUIRE(mem[0][symbol("build/pulse.sym","ThemeCount")]==4);
+    for(int i=0;i<84;i++)REQUIRE(bootSat[i*6+1]==(i>=82?0x40:0));
+    puts("MENU cursor S2 after T1 / two LEAP markers OK");
+    for(int n=0;n<4;n++)for(int j=0;j<128;j+=2){
+        byte *q=mem[2]+0x1000+256*n+j;
+        REQUIRE(!((q[0]+256*q[1])&0x9ce7));
+    }
+    memset(mem[0xf7],0,16384);
+    memset(card,0,sizeof card);
+    disk(getenv("PULSE_PT2_TEST")?getenv("PULSE_PT2_TEST"):argv[1]);
+    if(getenv("PULSE_PT2_TEST"))card[833*512+10]='2';
     checkVideo=1;
     frame();
-    REQUIRE(front==18 && !memcmp(mem[front]+66,"GS:   Compatible",16));
-    REQUIRE(!memcmp(mem[front]+256+72,"4096 KB",7));
-    for(int x=84;x<88;x++) REQUIRE(mem[front][x]==0);
-    REQUIRE(!memcmp(mem[front]+2*256+66,"Chip: TS",8));
-    REQUIRE(front==18 && sat[31]==0x24 && sat[37]==0x24 && sat[32]==6 && sat[38]==70);
-    FILE *art=fopen("docs/Pulse-TS/logo.4bpp","rb");REQUIRE(art);
-    for(int y=0;y<24;y++)for(int x=0;x<64;x++)REQUIRE(fgetc(art)==mem[8][y*256+x]);
+    REQUIRE(front==18 && !memcmp(mem[front]+256+66,"GS:   1.05a",11));
+    REQUIRE(!memcmp(mem[front]+2*256+72,"4096 KB",7));
+    for(int x=84;x<88;x++) REQUIRE(mem[front][256+x]==32);
+    for(int row=1;row<=3;row++)
+        for(int x=65;x<89;x++)
+            REQUIRE((mem[front][row*256+128+x]&0xf0)==(mem[front][256+128+50]&0xf0));
+    REQUIRE(!memcmp(mem[front]+3*256+66,"Chip: TS",8));
+    REQUIRE(front==18 && sat[31]==0x24 && sat[37]==0x24 && sat[32]==64 && sat[38]==128 && sat[30]==6 && sat[36]==6);
+    if(getenv("PULSE_PT2_TEST")){
+        press(0xf2);press(0x5a);
+        REQUIRE(api(0,0)==2 && !api(34,0));
+        int length=read24(cpu.HL.W+6);
+        unsigned note=symbol("build/view.sym","FirstNoteAt")&16383;
+        unsigned bar=(symbol("build/view.sym","ProgressAt")&16383)+128;
+        unsigned ink=symbol("build/view.sym","InkProgress");
+        unsigned width=symbol("build/view.sym","ProgressWidth");
+        int visible=0,filled=0;
+        for(int k=0;k<length/2;k++){
+            call(0x4003,0);frame();
+            for(int ch=0;ch<3;ch++){
+                byte value=mem[front][note+ch*20];
+                visible+=value>='A' && value<='G';
+            }
+        }
+        for(int x=0;x<width;x++)filled+=mem[front][bar+x]==ink;
+        printf("PT2 Song %.30s, clock %.11s, notes visible %d, progress %d/%u\n",
+            mem[front]+6*256+7,mem[front]+10*256+52,visible,filled,width);
+        REQUIRE(visible && abs(2*filled-(int)width)<=2);
+        REQUIRE(!memcmp(mem[front]+6*256+7,card+834*512+101,30));
+        return 0;
+    }
+    FILE *art=fopen("assets/logo.4bpp","rb");REQUIRE(art);
+    for(int y=0;y<24;y++){
+        byte row[64];REQUIRE(fread(row,1,64,art)==64);
+        for(int x=0;x<64;x++)
+            REQUIRE(mem[8][y*256+x]==(x>=6 && x<59?row[x+5]:0));
+    }
     fclose(art);
     art=fopen("docs/Pulse-TS/buttons.4bpp","rb");REQUIRE(art);
-    for(int i=0;i<10;i++)for(int y=0;y<16;y++)for(int x=0;x<8;x++)
-        REQUIRE(fgetc(art)==mem[8][y*256+64+i*8+x]);
+    for(int i=0;i<10;i++)for(int y=0;y<16;y++)for(int x=0;x<16;x+=2){
+        int original=fgetc(art);REQUIRE(original!=EOF);
+        int actual=mem[8][y*256+64+i*8+x/2];
+        // Only flatten the interior bands. Rim, bevel and glyphs stay identical.
+        if(x>=2 && x<14 && ((y>=2 && y<4)||(y>=12 && y<14)))
+            REQUIRE(actual==(i<5?0x44:0xbb));
+        else REQUIRE(actual==original);
+    }
     fclose(art);
+    unsigned edgesEntry=symbol("build/view.sym","ScopeEdges");
+    const int counts[]={0,6,12,4,4};
+    for(int i=1;i<=5;i++){
+        int mode=i%5, before=frameTransfers;
+        call(edgesEntry,mode);
+        REQUIRE(frameTransfers==before+1 && frameSprites==counts[mode]);
+        byte *row=mem[0x20]+23*256;
+        REQUIRE(!memcmp(row+128,row+((mode==1||mode==2)?64:0),64));
+        REQUIRE(memcmp(row,row+64,64));
+        call(edgesEntry,mode);
+        REQUIRE(frameTransfers==before+1);
+    }
+    puts("Scope borders / transparency / cached SFILE / hide OK");
+    {
+        int entry=symbol("build/view.sym","TrackNumbers");
+        int addr=symbol("build/view.sym","OrderValueAt")-0xc000;
+        byte saved[2560]; memcpy(saved,mem[3],sizeof saved);
+        cpu.IX.W=0xc000;cpu.IY.W=0xc040;
+        byte *buf=mem[page[3]];
+        // TrackNumbers normally runs with PAGE_VIEW_LUT in window 2.
+        unsigned lut=symbol("build/view.sym","Hex_T")-0x8000;
+        byte original[512];memcpy(original,mem[2]+lut,512);
+        memcpy(mem[2]+lut,mem[0x1b]+lut,512);
+        unsigned pat=symbol("build/view.sym","PatternValueAt")-0xc000;
+        unsigned speed=symbol("build/view.sym","SpeedValueAt")-0xc000;
+        for(int n=0;n<=255;n++){
+            buf[8]=n?n-1:0;buf[65]=n;
+            buf[8+symbol("build/view.sym","C_PATTERN")]=n;
+            buf[8+symbol("build/view.sym","C_SPEED")]=n;
+            buf[addr+5]=buf[pat+2]=buf[speed+2]='!';
+            call(entry,0);
+            char expect[16];sprintf(expect,"%02X/%02X",n?n:1,n);
+            REQUIRE(!memcmp(buf+addr,expect,5) && buf[addr+5]=='!');
+            REQUIRE(!memcmp(buf+pat,expect+3,2) && buf[pat+2]=='!');
+            REQUIRE(!memcmp(buf+speed,expect+3,2) && buf[speed+2]=='!');
+        }
+        memcpy(mem[2]+lut,original,512);
+        memcpy(mem[3],saved,sizeof saved);
+        puts("Order XX/XX / pattern and speed 00..FF OK");
+    }
     clockTest();
+    testBandStates();
     spectrumTest();
     unsigned nt=symbol("build/view.sym","Note_T")-0x8000;
     REQUIRE(!(nt&255) && nt+768<=16384);
@@ -823,32 +1606,97 @@ int main(int argc,char **argv){
     for(int k=0;k<10;k++){call(0x4003,0);frame();}
     REQUIRE(flips==initial && videoWrites==0 && syncCopies==copies);
     press(0xf2);
-    REQUIRE(front==16 && mem[front][9*256+193]==0xc0);
+    REQUIRE(front==16 && mem[front][10*256+193]==0xc1);
     videoWrites=0;
     press(0xf2);
-    REQUIRE(front==18 && mem[front][10*256+193]==0xc0 && mem[front][8*256+193]==5);
+    REQUIRE(front==18 && mem[front][11*256+193]==0xc1 && mem[front][9*256+193]==0x1f);
+    REQUIRE(mem[front][10*256+128+84]==0x18); // extension
+    REQUIRE(mem[front][10*256+128+66]==0x18); // unselected file
     REQUIRE(videoWrites==47 && syncCopies==copies+2);
     printf("Flip in IM1 / idle 0 / cursor %d video writes OK\n",videoWrites);
     press(0xf5);press(0xf5);
     REQUIRE(api(0,0)==0 && cpu.BC.B.l==49);
     for(int i=0;i<5;i++) REQUIRE(sat[6*i]==76 && sat[6*i+1]==0x22 &&
         sat[6*i+2]==80+i*20 && sat[6*i+4]==16+2*i);
-    click(67,6);
-    REQUIRE(!memcmp(mem[front]+7*256+67,"SD 1",4) && !memcmp(mem[front]+8*256+67,"SD 2",4));
-    click(68,8);REQUIRE(mem[0][0x3015]==1);
+    mem[0][0x3d11]=26;mem[0][0x3d12]=10;mem[0][0x3d20]++;
+    call(0x4003,0);frame();REQUIRE(sat[10]==28);
+    mem[0][0x3d11]=19;mem[0][0x3d21]++;
+    call(0x4003,0);frame();REQUIRE(sat[10]==18);
+    puts("Transport / original bevel / press and release OK");
+    // Fail only SD2. A new mount of SD1 must restore the list and port.
+    byte absent[]={0xb7,0xc8,0x3e,0xe1,0xb7,0xc9};
+    memcpy(port+17,absent,sizeof absent);
+    click(67,7);click(68,10);
+    REQUIRE(port[32]==0 && !mem[0][0x3015] && api(9,0)==3);
+    REQUIRE(!memcmp(mem[front]+12*256+2,"SD init $E1",11));
+    memcpy(port,stub,sizeof stub);
+    puts("MENU failed SD2 / restored SD1 OK");
+    click(67,7);REQUIRE(menuEdges==1);
+    REQUIRE(!memcmp(mem[front]+9*256+67,"SD 1",4) && !memcmp(mem[front]+10*256+67,"SD 2",4));
+    click(68,10);REQUIRE(mem[0][0x3015]==1);
     press(0x23);press(0xf5);press(0x5a);REQUIRE(!mem[0][0x3015]);
-    click(79,6);REQUIRE(!memcmp(mem[front]+8*256+77,"PT3",3));
-    click(77,8);REQUIRE(mem[0][0x3016]==1 && !memcmp(mem[front]+9*256+66,"tracks",6));
+    click(79,7);REQUIRE(!memcmp(mem[front]+10*256+75,"PT3",3));
+    click(77,10);REQUIRE(mem[0][0x3016]==1 && !memcmp(mem[front]+9*256+66,"tracks",6));
     press(0x2b);press(0xf2);press(0x76);REQUIRE(mem[0][0x3016]==1 && api(0,0)==0);
-    press(0x2b);click(68,9);REQUIRE(mem[0][0x3016]==1 && !mem[0][0x3017]);
+    press(0x2b);click(68,10);REQUIRE(mem[0][0x3016]==1 && !mem[0][0x3017]);
     press(0x2b);press(0xf5);press(0x5a);REQUIRE(!mem[0][0x3016]);
-    REQUIRE(!memcmp(mem[front]+9*256+66,"demo",4) && !memcmp(mem[front]+9*256+84,"mod",3));
-    REQUIRE(!memcmp(mem[front]+4*256+66,"SD1:/",5));
-    click(67,10); click(67,10);
-    REQUIRE(!memcmp(mem[front]+4*256+66,"SD1:/tracks/",12));
-    click(67,4);
-    REQUIRE(!memcmp(mem[front]+4*256+66,"SD1:/ ",6));
+    REQUIRE(mem[front][9*256+128+66]==0xc1 && !memcmp(mem[front]+9*256+66,"tracks",6)); // folder
+    REQUIRE(!memcmp(mem[front]+11*256+66,"demo",4) && !memcmp(mem[front]+11*256+84,"mod",3));
+    REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/",5));
+    {
+        byte *data=card+834*512;
+        byte speed=data[100];data[100]=0;press(0xf2);
+        press(0x5a);
+        printf("Load diagnostic: %.45s\n",mem[front]+12*256+2);
+        REQUIRE(!memcmp(mem[front]+12*256+2,"PT3 header  Size $",18));
+        data[100]=speed;
+    }
+    click(67,9); click(67,9);
+    REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/tracks/",12));
+    press(0xf2);press(0x5a);
+    REQUIRE(api(0,0)==2);
+    {
+        int io=reads;
+        unsigned beforeUp=read24(0x3068);
+        click(66,9);
+        REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/tracks/",12));
+        mem[0][0x3d23]++;
+        click(66,9);
+        REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/ ",6));
+        REQUIRE(api(0,0)==2 && read24(0x3068)==beforeUp+2 && reads>io);
+        REQUIRE(api(9,0)==3);
+        puts("Parent / double click while playing AY OK");
+    }
+    diskInject=1;
+    byte oldI=cpu.I;
+    click(67,9);
+    diskInject=0;
+    REQUIRE(diskFrames==2 && api(0,0)==2 && (cpu.IFF&IFF_IM1) && cpu.I==oldI);
+    REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/tracks/",12));
+    press(0x66);
+    REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/ ",6) && api(0,0)==2);
+    puts("FAT32 / IM1 in driver + SD read / AY playing OK");
+    press(0x76);
+    click(67,9);
+    REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/tracks/",12));
+    click(67,5);
+    REQUIRE(!memcmp(mem[front]+5*256+66,"SD1:/ ",6));
     puts("MENU drive / filter / outside / Esc OK");
+    press(0x44);
+    REQUIRE(!memcmp(mem[front]+9*256+65,"Themes",6));
+    REQUIRE(!memcmp(mem[front]+17*256+65,"Hotkeys",7));
+    REQUIRE(!memcmp(mem[front]+16*256+65,"FF:55AA FE:AA55 FF:AA",21));
+    REQUIRE(!memcmp(mem[front]+32*256+72,"Setup / close",13));
+    press(0x76);
+    click(83,34);
+    REQUIRE(!memcmp(mem[front]+9*256+65,"Themes",6));
+    click(66,13);
+    REQUIRE(themeCram[64]==8 && themeCram[65]==0x21 && !themeCram[66] && !themeCram[67]);
+    REQUIRE(mem[front][13*256+65]=='*');
+    press(0x44);
+    REQUIRE(!memcmp(mem[front]+11*256+66,"demo",4));
+    puts("Setup / themes / hotkeys OK");
+    press(0xf2);
     // Вызываем только вход экрана. В очередь PS/2 кладём Enter, затем Space.
     press(0x5a);
     REQUIRE(api(0,0)==2 && cpu.BC.B.h==1);
@@ -873,13 +1721,26 @@ int main(int argc,char **argv){
         pc.spectrum=symbol("build/view.sym","SpectrumAY");
         pc.draw=symbol("build/view.sym","SpectrumDraw");
         pc.wave=symbol("build/view.sym","DrawScopes");
+        pc.render=symbol("build/view.sym","Render");
+        pc.deck=symbol("build/view.sym","DrawDeck");
+        pc.levels=symbol("build/view.sym","DrawLevels");
+        pc.timeline=symbol("build/view.sym","DrawTimeline");
+        pc.menu=symbol("build/view.sym","DrawMenu");
+        pc.font=symbol("build/pulse.sym","Ayfx_FontBlock");
+        pc.pack=symbol("build/pulse.sym","PT3Pack");
+        pc.outputEnd=symbol("build/pulse.sym","PT3Output.sent");
         unsigned waveMax=0,waveSum=0,waveFrames=0;
         if(rpRun && getenv("PULSE_SCOPE_TEST")){
+            if(getenv("PULSE_FULL_SCOPE")){
+                mem[4][symbol("build/view.sym","DeckMode")-0x4000]=0;
+                mem[4][symbol("build/view.sym","DeckDirty")-0x4000]=1;
+            }
             cardRun=rpRun;
             mem[0][0x3011]=3;
             mem[0][0x300f]=mem[0][0x3010]=3;
             mem[0x19][symbol("build/pulse.sym","ScopePhase")-0x4000]=0;
         }
+        unsigned viewWorst=0,viewOver=0,viewTick=0,steady=0,steadyTick=0;
         unsigned sum=0,peakSpec=0,low=~0u,sumMix=0,sumDraw=0,peakTick=0;
         captureAddr=symbol("build/pulse.sym","PT.PD_LP2");
         captureEnd=symbol("build/pulse.sym","PT.PD_Read");unsigned max1=0,max2=0,maxBoth=0,maxFull=0;
@@ -893,18 +1754,38 @@ int main(int argc,char **argv){
         }
         printf("REFERENCE max1=%u max2=%u both=%u mean=%.1f withOUT=%u\n",max1,max2,maxBoth,totalRef/estimate,maxFull);
         FILE *journal=fopen("build/pt-events.bin","wb");REQUIRE(journal);
+        // One disjoint breakdown per tick. No extra instructions on the Z80.
+        const char *path=getenv("PULSE_TIMING_LOG");
+        FILE *budget=path?fopen(path,"w"):NULL;
+        REQUIRE(!path||budget);
+        if(budget)fprintf(budget,"tick total send snapshot frameIRQ raster play publish prepare events deck mix bars meters timeline menu font scope other\n");
+        traceMoves=getenv("PULSE_LDIR")!=NULL;
         measuring=1;
         for(unsigned t=start;t<estimate;t++){
             AyLog out={0};
             captureCost=opcodes=0;
             REQUIRE(mem[0][ready]);memset(&stamp,0,sizeof stamp);
             trace=&out;traceReg=reg;traceChip=chip;
-            inFrame=1;call(0x38,0);inFrame=0;trace=NULL;
+            inFrame=1;interrupts();inFrame=0;trace=NULL;
             unsigned irq=cycles;
             REQUIRE(fwrite(mem[0]+0x3100,64,6,journal)==6);
             REQUIRE(!memcmp(&out,viewTrace+t,sizeof out));
             if(cardRun)cardRun(3000);
             call(work,0);
+            if(t==494 && cardRun && getenv("PULSE_SCREEN")){
+                // Кадр Tracker со шрифтами RP-AY до переключения буферов.
+                int back=front^2, wave=back==16?0x40:0x4c;
+                FILE *shot=fopen("build/tracker-video.bin","wb"); REQUIRE(shot);
+                fwrite(mem[back],256,36,shot);
+                for(int k=0;k<2;k++){
+                    fwrite(mem[wave+2*k]+24*256+512*k,256,2,shot);
+                    fwrite(mem[wave+2*k+1],1,2048,shot);
+                }
+                fwrite(mem[8],1,16384,shot);
+                fwrite(sat,1,sizeof sat,shot);
+                fclose(shot);
+            }
+            verifyBass(&out,t);
             if(cardRun && mem[0][0x35ff]){
                 unsigned w=stamp.waveEnd-stamp.wave;
                 if(w>waveMax)waveMax=w;
@@ -912,6 +1793,32 @@ int main(int argc,char **argv){
             }
             unsigned cost=irq+cycles+13+4+17+12;
             REQUIRE(stamp.end>stamp.draw && stamp.draw>stamp.spectrum && stamp.tail>stamp.view);
+            if(budget){
+                // Keep IRQ and main-loop clocks separate: run() resets cycles.
+                unsigned send=stamp.sent-stamp.send, snapshot=stamp.outputEnd-stamp.sent;
+                unsigned play=stamp.publish-stamp.play, publish=stamp.pack-stamp.publish;
+                unsigned part[]={
+                    send,snapshot,stamp.frameIRQ-send-snapshot+13,irq-stamp.frameIRQ,
+                    play,publish,stamp.view-play-publish,
+                    stamp.render-stamp.view,stamp.levels-stamp.render,
+                    stamp.draw-stamp.spectrum,stamp.end-stamp.draw,
+                    stamp.spectrum-stamp.levels+stamp.timeline-stamp.end,
+                    stamp.menu-stamp.timeline,stamp.wave-stamp.menu,
+                    stamp.fontCost,stamp.waveEnd-stamp.wave-stamp.fontCost,
+                    stamp.tail-stamp.waveEnd+cycles-stamp.tail+4+17+12
+                };
+                unsigned check=0;
+                fprintf(budget,"%u %u",t,cost);
+                for(unsigned k=0;k<sizeof part/sizeof *part;k++){
+                    REQUIRE(part[k]<=cost);
+                    check+=part[k];fprintf(budget," %u",part[k]);
+                }
+                REQUIRE(check==cost);
+                fputc('\n',budget);
+            }
+            unsigned viewCost=stamp.tail-stamp.view;
+            if(viewCost>viewWorst){viewWorst=viewCost;viewTick=t;}
+            viewOver+=viewCost>30000;
             unsigned spec=stamp.end-stamp.spectrum;
             sum+=spec;sumMix+=stamp.draw-stamp.spectrum;sumDraw+=stamp.end-stamp.draw;
             if(spec>peakSpec){peakSpec=spec;peakTick=t;}
@@ -923,16 +1830,24 @@ int main(int argc,char **argv){
                     t,irq,stamp.sent-stamp.send,irq-stamp.input,stamp.view,stamp.publish-stamp.play,
                     stamp.tail-stamp.view,spec,cycles-stamp.tail+46,cost);
             }
+            if(t>=start+10 && cost>steady){steady=cost;steadyTick=t;}
             over7+=cost>140000;over14+=cost>280000;
         }
+        printf("VIEW dispatch peak=%u tick=%u over30k=%u\n",viewWorst,viewTick,viewOver);
         printf("SPECTRUM min=%u mean=%.1f mix=%.1f draw=%.1f max=%u tick=%u\n",low,
             (double)sum/(estimate-start),(double)sumMix/(estimate-start),(double)sumDraw/(estimate-start),peakSpec,peakTick);
         if(cardRun){
-            REQUIRE(waveFrames>estimate/2);
+            REQUIRE(waveFrames+2==estimate-start);
             printf("SCOPE T frames=%u avg=%u peak=%u\n",waveFrames,waveSum/waveFrames,waveMax);
         }
+        printf("BASS checks=%u missing=%u\n",lowChecks,lowMiss);
+        REQUIRE(!lowMiss);
         fclose(journal);
+        if(budget)fclose(budget);
+        if(traceMoves)for(unsigned p=0;p<65536;p++)if(ldirHits[p])
+            printf("LDIR %04X calls=%u bytes=%u T=%u\n",p,ldirHits[p],ldirBytes[p],21*ldirBytes[p]-5*ldirHits[p]);
         unsigned skipped=mem[0][late]+256*mem[0][late+1];
+        printf("STEADY excluding first ten frames: max=%u tick=%u\n",steady,steadyTick);
         printf("TIMING ticks=%u worst=%u tick=%u over140k=%u over280k=%u late=%u (no WAIT)\n",estimate-start,worst,when,over7,over14,skipped);
         REQUIRE(!skipped && !over14);
         return 0;
@@ -941,17 +1856,25 @@ int main(int argc,char **argv){
     printf("FRAME channels=%d\n",track[0]);
     scopeCost();
     int playingFlips=flips;
+    byte fileReference[36][52];
+    unsigned stableFrames=0;
+
     // Укороченный прогон для треков короче 30 с. Основной тест проверяет
     // также управление и события после 1500-го тика на длинном модуле.
     unsigned viewTicks=getenv("PULSE_BENCH") && estimate<1504?estimate-3:1500;
     REQUIRE(viewTicks && viewTicks<=1500);
-    byte *levels=mem[4]+symbol("build/view.sym","BandLevel")-0x4000+2;
+    byte levels[60]={0};
+    byte *states=mem[4]+symbol("build/view.sym","BandState")-0x4000+2;
+    byte previousBands[60];
+    unsigned decayChecks=0, highFrames=0,noiseFrames=0, highBars=0;
     unsigned peakFrames=0;
     for(unsigned i=0;i<viewTicks;i++){
         AyLog shown={0};
         unsigned tickBefore=read24(0x3068);
-        if(viewTrace){trace=&shown;traceReg=reg;traceChip=chip;}
+        if(viewTrace || getenv("PULSE_PITCH")){trace=&shown;traceReg=reg;traceChip=chip;}
+        memcpy(previousBands,levels,60);
         frame();int sound=audioT;
+        trace=NULL;
         if(viewTrace){
             trace=NULL;
             REQUIRE(tickBefore==i+2 && tickBefore<1502);
@@ -963,9 +1886,48 @@ int main(int argc,char **argv){
             mem[0][0x3d61+h*2]=0;
             mem[0][0x3d1e]=(h+1)&15;
         }
+        byte fxMask=i==450?0x21:0;
+        mem[0][0x301c]=fxMask;
         call(0x4003,0);int view=cycles;
-        if(i==600)REQUIRE(sat[64]==221);
-        if(i==680)REQUIRE(sat[64]==209);
+        if((i==450 || i==451) && track[0]==6){
+            for(int c=0;c<6;c++) REQUIRE(mem[front^2][13*256+128+11+c*10]==((fxMask>>c&1)?0x0b:0x03));
+        }
+        for(int col=0;col<60;col++) levels[col]=states[col];
+        if(getenv("PULSE_PITCH")){
+            int high=0,noise=0;
+            for(int c=0;c<2;c++)for(int j=0;j<3;j++){
+                byte *r=shown.val[c];
+                if(!(r[8+j]&31))continue;
+                int p=r[2*j]+256*(r[2*j+1]&15);
+                if(!(r[7]&(1<<j)) && p>=14 && p<=26)high=1;
+                if(!(r[7]&(8<<j)))noise=1;
+            }
+            highFrames+=high;noiseFrames+=noise;
+            for(int b=56;b<60;b++)if(levels[b]){highBars++;break;}
+        }
+        for(int b=0;b<60;b++){
+            if(previousBands[b]>levels[b]){
+                REQUIRE(previousBands[b]-levels[b]==1);
+                decayChecks++;
+            }
+        }
+        // Compare codes and attributes after each flip before opening the menu.
+        if(i>=10 && i<600){
+            for(int row=0;row<36;row++)for(int part=0;part<2;part++){
+                byte *ref=fileReference[row]+part*26;
+                byte *current=mem[front]+row*256+part*128+64;
+                if(i==10)memcpy(ref,current,26);
+                else REQUIRE(!memcmp(ref,current,26));
+            }
+            stableFrames++;
+        }
+        if(i==600)REQUIRE(menuEdges==2);
+        if(i==680)REQUIRE(menuEdges==0);
+        if(i==600 || i==680)for(int row=6;row<=8;row++){
+            byte *map=mem[0x20]+256*row;
+            REQUIRE(!memcmp(map+192,map+menuEdges*26,26));
+            REQUIRE(memcmp(map,map+52,26));
+        }
         if(i==494 && getenv("PULSE_SCREEN")){
             FILE *edges=fopen("build/edges.bin","wb");REQUIRE(edges);
             fwrite(mem[8],1,16384,edges);fwrite(sat,1,sizeof sat,edges);fclose(edges);
@@ -985,36 +1947,58 @@ int main(int argc,char **argv){
     }
     frame();
     if(viewTrace){puts("AY TRACE view 1500 ticks OK");free(viewTrace);viewTrace=NULL;}
-    REQUIRE(!memcmp(mem[front]+35*256+2,"C-1",3));
-    REQUIRE(!memcmp(mem[front]+35*256+59,"B-8",3));
+    for(int x=2;x<62;x++)REQUIRE(mem[front][35*256+x]<=32);
     printf("AY frames displayed %d / %u\n",flips-playingFlips,viewTicks);
     REQUIRE(flips-playingFlips+1>=viewTicks);
+    if(getenv("PULSE_PITCH"))printf("Pitch high=%u noise=%u bars=%u decay=%u frames=%u\n",highFrames,noiseFrames,highBars,decayChecks,viewTicks);
     printf("Spectrum full scale %u / %u frames\n",peakFrames,viewTicks);
     printf("VIEW peak=%d (with menu %d) mean=%lld\n",maxRun,maxView,sumView/viewTicks);
     if(getenv("PULSE_BENCH")){REQUIRE(maxView<=30000);return 0;}
-    REQUIRE(!memcmp(mem[front]+4*256+3,"Song: tune.pt3",14));
-    REQUIRE(!memcmp(mem[front]+6*256+49,"00:30",5));
-    const byte *panelAttrs=mem[front]+6*256+128;
-    REQUIRE(panelAttrs[3]==mem[front][4*256+128+3]);
-    REQUIRE(panelAttrs[10]==mem[front][4*256+128+9]);
-    REQUIRE(panelAttrs[10]==panelAttrs[26] && panelAttrs[10]==panelAttrs[39]);
-    REQUIRE(panelAttrs[10]==panelAttrs[49] && panelAttrs[10]!=panelAttrs[3]);
-    REQUIRE(!memcmp(mem[front]+33*256+66,"1-3/3",5));
+    REQUIRE(!memcmp(mem[front]+5*256+1,"Song: tune.pt3",14));
+    REQUIRE(!memcmp(mem[front]+6*256+1,"Info: ",6));
+    REQUIRE(!api(34,0));
+    const char *songName=(const char *)mem[0]+cpu.IX.W;
+    while(*songName==' ')songName++;
+    size_t len=strlen(songName);
+    while(len && songName[len-1]==' ')len--;
+    REQUIRE(!memcmp(mem[front]+6*256+7,songName,len));
+    printf("PT3 Info %.54s\n",mem[front]+6*256+7);
+    REQUIRE(!memcmp(mem[front]+10*256+52,"00:30/",6));
+    const byte *panelAttrs=mem[front]+8*256+128;
+    // T0 covers the entire face, including the half-cell margins of the header.
+    for(int y=0;y<5;y++) for(int x=0;x<90;x++)
+        REQUIRE((mem[front][y*256+128+x]&0xf0)==0);
+    for(int y=6;y<=8;y++) for(int x=64;x<90;x++)
+        REQUIRE((mem[front][y*256+128+x]&0xf0)==0);
+    REQUIRE((panelAttrs[10]&0xf0)==0x10 && (mem[front][5*256+128+66]&0xf0)==0x10);
+    REQUIRE(panelAttrs[1]==mem[front][5*256+128+1]);
+    REQUIRE(panelAttrs[10]==mem[front][5*256+128+9]);
+    REQUIRE(panelAttrs[10]==panelAttrs[256+10] && panelAttrs[10]==panelAttrs[512+10]);
+    REQUIRE(panelAttrs[10]==panelAttrs[512+52] && panelAttrs[10]!=panelAttrs[3]);
+    REQUIRE(!memcmp(mem[front]+34*256+66,"1-3/3",5));
+    printf("File panel stable for %u frames before menu\n",stableFrames);
     printf("FRAME filter peak=%d T\n",maxMenu);
     printf("FRAME 1500 ticks Z80 peaks combined=%d audio=%d view=%d (no DMA waits)\n",maxT,maxAudio,maxView);
     if(getenv("PULSE_SCREEN")){
         FILE *screen=fopen("build/files.scr","wb");REQUIRE(screen);
         fwrite(mem[front],256,36,screen);fclose(screen);
     }
-    REQUIRE(mem[front][8*256+3]==0x1c && mem[front][8*256+131]==0x1b && mem[front][8*256+189]==0x13);
-    REQUIRE(!memcmp(mem[front]+6*256+3,"Order: ",7));
-    for(int x=1;x<=62;x++)REQUIRE(!(mem[front][22*256+128+x]&0xf0));
-    for(int x=9;x<=59;x+=10)REQUIRE(mem[front][22*256+128+x]==mem[front][22*256+128+x+3]);
-    REQUIRE(mem[front][22*256+129]==0x0f && !memcmp(mem[front]+13*256+4," AY1 Ch A",9));
-    REQUIRE(!memcmp(mem[front]+6*256+51,":",1));
+    REQUIRE(mem[front][8*256+17]==0x1c && mem[front][8*256+146]==0x0b && mem[front][8*256+189]==0x03);
+    REQUIRE(!memcmp(mem[front]+8*256+1,"Order: ",7));
+    for(int y=14;y<24;y++)for(int x=1;x<=62;x++)
+        REQUIRE((mem[front][y*256+128+x]&0xf0)==0x10);
+    for(int y=24;y<28;y++)for(int x=3;x<63;x++)
+        REQUIRE(mem[front][y*256+128+x]==0x18);
+    for(int y=9;y<=32;y++)for(int x=65;x<87;x++){
+        byte paper=mem[front][y*256+128+x]&0xf0;
+        REQUIRE(paper==0x10 || paper==0xc0);
+    }
+    for(int x=8;x<=58;x+=10)REQUIRE(mem[front][23*256+128+x]==mem[front][23*256+128+x+3]);
+    REQUIRE(mem[front][23*256+129]==mem[front][14*256+129] && mem[front][23*256+129]==0x14 && mem[front][14*256+1] && mem[front][14*256+4]);
+    REQUIRE(!memcmp(mem[front]+10*256+54,":",1));
     REQUIRE(sat[10]==28);
     // Статический резерв осциллографа в Tracker остаётся пустым.
-    for(int y=23;y<=26;y++)for(int x=2;x<62;x++)REQUIRE(mem[front][256*y+x]==0);
+    for(int y=24;y<=27;y++)for(int x=2;x<62;x++)REQUIRE(mem[front][256*y+x]==0);
     int lit=0,detachedPeak=0;
     byte font[2048];
     FILE *fnt=fopen("build/font.bin","rb");REQUIRE(fnt);
@@ -1031,42 +2015,73 @@ int main(int argc,char **argv){
         }
     }
     REQUIRE(detachedPeak>0);
+    for(int y=31;y<=34;y++)for(int x=1;x<=62;x+=61){
+        REQUIRE(mem[front][256*y+x]==' ');
+        REQUIRE((mem[front][256*y+128+x]&0xf0)==0x10);
+    }
     for(int x=2;x<62;x++)for(int y=31;y<=34;y++){
         byte glyph=mem[front][y*256+x];
         REQUIRE(glyph==' ' || (glyph>=0xb0 && glyph<=0xd3));
+        REQUIRE((mem[front][y*256+128+x]&0xf0)==0x10);
         lit+=glyph!=' ';
     }
     REQUIRE(lit>0);
     printf("Spectrum peak pixels %d, lit cells %d\n",detachedPeak,lit);
-    REQUIRE(mem[front][27*256+2]==0x1d && mem[front][29*256+2]=='T');
+    for(int c=0;c<6;c++){
+        int x=3+c*10;
+        byte *meter=mem[front]+28*256+x;
+        byte *flags=mem[front]+13*256+x;
+        REQUIRE(flags[1]=='A'+c%3 && flags[2]==(c<3?' ':'2'));
+        for(int j=0;j<10;j++)REQUIRE((meter[j]==0x1d)==(j>=1&&j<=8));
+        REQUIRE(flags[5]==0xd4 && flags[6]==0xd5 && flags[7]==0xd6 && flags[8]==0xd7);
+    }
+    puts("Tracker 6: VU and flags aligned with all six wave cells OK");
+    puts("TENF: hardware FX mask independent of R7 and volume OK");
     // Both channels retain the old data in RowFront. Only updated cells
     // may enter the scrolling history, even when the two chips drift apart.
     byte *live=mem[0]+symbol("build/pulse.sym","RowFront");
     for(int half=0;half<2;half++){
-        live[0]++;live[3]=half?56:7;
+        // Между подменами IM1 может опубликовать настоящий снимок.
+        // Тестовая строка всегда должна отличаться от уже показанной.
+        live[0]=mem[4][symbol("build/view.sym","DeckSerial")-0x4000]+1;
+        live[3]=half?56:7;
         for(int c=0;c<6;c++){
             byte *cell=live+8+32*c;
             cell[2]=c<3?0x12:0x34;
             cell[4]=0;cell[5]=cell[6]=cell[7]=cell[11]=255;
         }
         call(0x4003,0);frame();
-        byte *line=mem[front]+22*256;
+        byte *line=mem[front]+23*256;
         REQUIRE(!memcmp(line+1,half?"34":"12",2));
         for(int c=0;c<6;c++)
-            REQUIRE(!memcmp(line+5+10*c,c/3==half?"C-1 ....":"... ....",8));
+            REQUIRE(!memcmp(line+4+10*c,c/3==half?"C-1 ....":"... ....",8));
     }
     puts("Tracker asynchronous chip rows OK");
-    click(57,10);
-    REQUIRE(!memcmp(mem[front]+13*256+1," AY1 Ch A",9) && !memcmp(mem[front]+22*256+1," AY2 Ch A",9));
-    REQUIRE(mem[front][20*256+2]==0x1d && mem[front][29*256+2]==0x1d);
+    click(20,17);
+    REQUIRE(mem[front][13*256+1]==0 && mem[front][22*256+1]==0);
+    for(int c=0;c<6;c++){
+        int x=2+(c%3)*20;
+        byte *meter=mem[front]+(c<3?20:29)*256+x;
+        byte *flags=mem[front]+(c<3?13:22)*256+x;
+        for(int j=0;j<20;j++)REQUIRE((meter[j]==0x1d)==(j>=2&&j<17));
+        REQUIRE(flags[3]=='A'+c%3 && flags[4]==(c<3?' ':'2'));
+        REQUIRE(flags[13]==0xd4 && flags[14]==0xd5 && flags[15]==0xd6 && flags[16]==0xd7);
+    }
+    for(int row=13;row<=22;row+=9)for(int x=1;x<=62;x++){
+        REQUIRE((mem[front][row*256+128+x]&0xf0)==0);
+        if(x%20!=5 && x%20!=6 && (x%20<15 || x%20>18))REQUIRE(!mem[front][row*256+x]);
+    }
+    for(int y=14;y<=19;y++)for(int x=2;x<62;x++)
+        REQUIRE(mem[front][256*y+128+x]==0x18 && mem[front][256*(y+9)+128+x]==0x18);
+    puts("Scope 6: channel names and TENF, no title strips or octave labels OK");
     // В Scope обе области волн также пусты.
     for(int y=14;y<=19;y++)for(int x=2;x<62;x++)REQUIRE(mem[front][256*y+x]==0);
     for(int y=23;y<=28;y++)for(int x=2;x<62;x++)REQUIRE(mem[front][256*y+x]==0);
     click(78,1);
-    REQUIRE(!memcmp(mem[front]+22*256+1," AY2 Ch A",9));
+    REQUIRE(mem[front][22*256+15]==0xd4);
     click(86,1);
-    click(48,10);
-    REQUIRE(!memcmp(mem[front]+13*256+34," AY2 Ch A",9) && mem[front][22*256+129]==0x0f);
+    click(20,25);
+    REQUIRE(mem[front][14*256+163]==mem[front][23*256+163] && mem[front][23*256+129]==mem[front][14*256+129] && mem[front][23*256+129]==0x14);
     puts("ROW progress bar / time / position / sprites OK");
     if(getenv("PULSE_PROFILE")){
         unsigned work=symbol("build/pulse.sym","FrameWork");
@@ -1075,7 +2090,7 @@ int main(int argc,char **argv){
         int peaks[16]={0},totalPeak=0;
         for(int t=0;t<250;t++){
             memset(blockT,0,sizeof blockT);
-            inFrame=1;call(0x38,0);inFrame=0;int cost=cycles;
+            inFrame=1;interrupts();inFrame=0;int cost=cycles;
             REQUIRE(!borderLast);
             call(work,0);cost+=cycles;REQUIRE(!borderLast);
             if(cost>totalPeak)totalPeak=cost;
@@ -1102,6 +2117,17 @@ int main(int argc,char **argv){
     press(0x0d);call(dispatch,0);frame();
     REQUIRE(page[1]==4 && api(0,0)==2 && api(9,0)==3);
     puts("Tab leaves player active / AY IM1 / catalog OK");
+    int startReads=reads;
+    ticks=mem[0][0x3068];
+    press(0x44);
+    REQUIRE(!memcmp(mem[front]+11*256+67,"Violet",6));
+    press(0xf5);press(0x5a);
+    REQUIRE(themeCram[64]==0x10 && themeCram[65]==0x42);
+    click(67,11);
+    REQUIRE(themeCram[64]==0x10 && themeCram[65]==0x21);
+    press(0x76);
+    REQUIRE(reads==startReads && mem[0][0x3068]==(byte)(ticks+5) && api(0,0)==2);
+    puts("Setup / Dark - Slate - Violet / AY ticks / no disk reads OK");
     press(0x29);
     REQUIRE(api(0,0)==3);
     // Мышь: клик Resume, затем Stop.
@@ -1118,14 +2144,43 @@ int main(int argc,char **argv){
     REQUIRE(api(0,0)==1 && sat[10]==18);
     puts("View / keys / mouse / release outside OK");
     click(41,10);
-    REQUIRE(mem[0][0x3017]==1);
-    click(41,10); // после MOD только папка, в неё не заходим
-    REQUIRE(mem[0][0x3017]==1 && api(9,0)==3);
+    REQUIRE(mem[0][0x3017]==2);
+    click(41,10); // Last MOD -> skip directory -> first PT3.
+    REQUIRE(mem[0][0x3017]==1 && api(0,0)==2 && cpu.BC.B.h==1);
+    click(21,10); // First PT3 -> last MOD.
+    REQUIRE(mem[0][0x3017]==2 && api(9,0)==3);
     click(21,10);
-    REQUIRE(mem[0][0x3017]==0 && api(0,0)==2 && cpu.BC.B.h==1);
+    REQUIRE(mem[0][0x3017]==1 && api(0,0)==2 && cpu.BC.B.h==1);
     click(36,10);
     REQUIRE(api(0,0)==1);
     puts("Transport skip track / folder boundary OK");
+    call(0x4003,0);frame();
+    REQUIRE(api(0,0)==1 && mem[0][0x3017]==1); // manual stop
+    press(0x5a);
+    REQUIRE(api(0,0)==2);
+    mem[0][symbol("build/pulse.sym","PT3EndPending")]=1;
+    frame();REQUIRE(api(0,0)==1);
+    call(0x4003,0);frame();
+    REQUIRE(mem[0][0x3017]==2);
+    click(36,10);
+    click(21,10);click(36,10);
+    puts("Auto next / natural AY end only OK");
+    {
+        // Visible prefix contains the directory and one PT3, no MOD.
+        unsigned visible=symbol("build/view.sym","Visible");
+        WrZ80(visible,2);
+        press(0x5a);
+        REQUIRE(api(0,0)==2);
+        mem[0][symbol("build/pulse.sym","PT3EndPending")]=1;
+        frame();REQUIRE(api(0,0)==1);
+        call(0x4003,0);frame();
+        REQUIRE(mem[0][0x3017]==1 && api(0,0)==2);
+        click(36,10);
+        WrZ80(visible,1);
+        click(41,10);REQUIRE(api(0,0)==1);
+        WrZ80(visible,3);
+        puts("Auto wrap / single track / directory only OK");
+    }
     if(singlePT3[0]){
         memcpy(card+834*512,singlePT3,sizeof singlePT3);
         put32(card+833*512+28,sizeof singlePT3);
@@ -1136,13 +2191,14 @@ int main(int argc,char **argv){
         frame();
         REQUIRE(api(34,0)==0 && mem[0][cpu.HL.W]==3);
         for(int c=0;c<3;c++){
-            REQUIRE(!memcmp(mem[front]+13*256+4+c*20," AY1 Ch ",8));
-            REQUIRE(mem[front][13*256+12+c*20]=='A'+c);
+            REQUIRE(mem[front][13*256+6+c*20]=='A'+c);
+            REQUIRE(!memcmp(mem[front]+13*256+16+c*20,"\xd4\xd5\xd6\xd7",4));
+            for(int x=0;x<20;x++)REQUIRE(!mem[front][14*256+3+c*20+x]);
         }
-        printf("PT3 columns %.62s\n",mem[front]+22*256+1);
-        REQUIRE(!memcmp(mem[front]+22*256+5,"A-1 F83F",8));
-        REQUIRE(!memcmp(mem[front]+22*256+25,"... 3F..",8));
-        REQUIRE(!memcmp(mem[front]+22*256+45,"... VF3.",8));
+        printf("PT3 columns %.62s\n",mem[front]+23*256+1);
+        REQUIRE(!memcmp(mem[front]+23*256+4,"A-1 F83F",8));
+        REQUIRE(!memcmp(mem[front]+23*256+24,"... 3F..",8));
+        REQUIRE(!memcmp(mem[front]+23*256+44,"... VF3.",8));
         puts("Single PT3 on TS / 3 columns OK");
         // Проверяем границы SDK на синтетической строке, не расширяя формат PT3.
         sym=fopen("build/pulse.sym","r");REQUIRE(sym);
@@ -1155,9 +2211,9 @@ int main(int argc,char **argv){
         published[40+5]=255;published[40+6]=0;
         published[72+5]=0;published[72+6]=255;
         call(0x4003,0);frame();
-        REQUIRE(!memcmp(mem[front]+22*256+9,"W8WF",4));
-        REQUIRE(!memcmp(mem[front]+22*256+29,".F0.",4));
-        REQUIRE(!memcmp(mem[front]+22*256+49,"0F..",4));
+        REQUIRE(!memcmp(mem[front]+23*256+8,"W8WF",4));
+        REQUIRE(!memcmp(mem[front]+23*256+28,".F0.",4));
+        REQUIRE(!memcmp(mem[front]+23*256+48,"0F..",4));
         puts("AY columns sample/ornament W, zero and empty OK");
         click(36,10);
         memset(card,0,sizeof card);disk(argv[1]);press(0xec);
@@ -1172,13 +2228,13 @@ int main(int argc,char **argv){
     press(0xec);
     REQUIRE(api(9,0)==31);
     for(int i=0;i<23;i++)press(0xf2);
-    REQUIRE(mem[front][31*256+193]==0xc0);
-    mem[0][0x3d11]=87;mem[0][0x3d12]=31;mem[0][0x3d20]++;mem[0][0x3d21]++;
+    REQUIRE(mem[front][32*256+193]==0xc1);
+    mem[0][0x3d11]=87;mem[0][0x3d12]=32;mem[0][0x3d20]++;mem[0][0x3d21]++;
     call(0x4003,0);frame();
-    REQUIRE(!memcmp(mem[front]+8*256+66,"demo",4) && mem[front][31*256+193]==0xc0);
-    REQUIRE(mem[front][8*256+87]==26 && mem[front][31*256+87]==27);
+    REQUIRE(!memcmp(mem[front]+9*256+66,"tune",4) && mem[front][32*256+193]==0xc1);
+    REQUIRE(mem[front][9*256+87]==26 && mem[front][32*256+87]==27);
     memset(root+3*32,0,13*32);put32(card+33*512+8,0xfffffff);
-    press(0xec);REQUIRE(api(9,0)==3 && mem[front][31*256+193]==0);
+    press(0xec);REQUIRE(api(9,0)==3 && mem[front][32*256+193]==0x10);
     puts("FT2 scroll / 31 entries / short directory redraw OK");
     mem[0x23][0]=0xa5;REQUIRE(api(5,1)==0);REQUIRE(mem[0x23][0]==0xa5);
     REQUIRE(seen==modlen && !stream);
@@ -1239,7 +2295,7 @@ int main(int argc,char **argv){
         REQUIRE(fwrite(card,1,sizeof card,f)==sizeof card);fclose(f);
         REQUIRE(init(tmp));
         checkVideo=0;
-        bank(0,"build/core.bin");bank(4,"build/view.bin");bank(0x1b,"build/view_lut.bin");bank(0x15,"build/fatwork.bin");
+        bank(0,"build/core.bin");bank(4,"build/view.bin");bank(0x1b,"build/view_lut.bin");bank(0x1d,"build/spectrum.bin");bank(0x15,"build/fatwork.bin");
         memcpy(port,stub,sizeof stub);
         fxreply=3;
         ResetZ80(&cpu);page[0]=254;page[1]=5;cpu.PC.W=0x8000;
@@ -1248,22 +2304,24 @@ int main(int argc,char **argv){
         checkVideo=1;frame();
         REQUIRE(api(0,0)==0 && cpu.BC.B.l==127);
         REQUIRE(api(38,0)==0 && cpu.BC.B.h==3 && mem[0][0x30e5]==3);
-        REQUIRE(!memcmp(mem[front]+66,"GS:   Trinity",13));
-        REQUIRE(!memcmp(mem[front]+2*256+66,"Chip: TS+FX",11));
-        REQUIRE(!memcmp(mem[front]+9*256+84,"xm ",3));
-        REQUIRE(!memcmp(mem[front]+256+66,"RAM:  ",6));
-        REQUIRE(!memcmp(mem[front]+256+72,"8192 KB",7));
-        const unsigned char *attrs=mem[front]+128;
+        REQUIRE(!memcmp(mem[front]+256+66,"GS:   Trinity",13));
+        REQUIRE(!memcmp(mem[front]+3*256+66,"Chip: TS+FX",11));
+        REQUIRE(!memcmp(mem[front]+10*256+84,"xm ",3));
+        REQUIRE(!memcmp(mem[front]+2*256+66,"RAM:  ",6));
+        REQUIRE(!memcmp(mem[front]+2*256+72,"8192 KB",7));
+        const unsigned char *attrs=mem[front]+256+128;
         REQUIRE(attrs[66]==attrs[256+66] && attrs[66]==attrs[512+66]);
         REQUIRE(attrs[72]==attrs[256+72] && attrs[72]==attrs[512+72] && attrs[72]==attrs[512+76]);
         REQUIRE(read24(cpu.HL.W)>=read24(cpu.DE.W) && read24(cpu.HL.W)>0);
         press(0x23);
-        REQUIRE(!memcmp(mem[front]+9*256+67,"Trinity SD",10));
-        click(68,9);
+        REQUIRE(!memcmp(mem[front]+11*256+67,"Trinity SD",10));
+        click(68,11);
         REQUIRE(mem[0][0x3015]==2 && api(9,0)==(argc>5?5:3));
-        press(0x23);click(68,7);REQUIRE(mem[0][0x3015]==0);
+        press(0x23);click(68,9);REQUIRE(mem[0][0x3015]==0);
         puts("MENU Trinity SD / EVA OK");
-        REQUIRE(!memcmp(mem[front]+6*256+3,"Order: --/--  Pattern: --    Speed: --",38));
+        REQUIRE(!memcmp(mem[front]+8*256+1,"Order:   --/--",14));
+        REQUIRE(!memcmp(mem[front]+9*256+1,"Pattern: --",11));
+        REQUIRE(!memcmp(mem[front]+10*256+1,"Speed:   --",11));
         REQUIRE(!mem[front][13*256+4]);
         if(getenv("PULSE_SCREEN")){
             FILE *idle=fopen("build/stopped.scr","wb");REQUIRE(idle);
@@ -1277,9 +2335,9 @@ int main(int argc,char **argv){
             FILE *screen=fopen("build/trinity.scr","wb");REQUIRE(screen);
             fwrite(mem[front],256,36,screen);fclose(screen);
             press(0x1b);
-            REQUIRE(!memcmp(mem[front]+13*256+1," AY1 Ch A",9));
+            REQUIRE(!mem[front][13*256+1]);
             press(0x2c);
-            REQUIRE(!memcmp(mem[front]+13*256+4," AY1 Ch A",9));
+            REQUIRE(!mem[front][13*256+4]);
             press(0x76);
         }
         REQUIRE(api(25,0)==0 && cpu.BC.B.h==80);
@@ -1297,8 +2355,8 @@ int main(int argc,char **argv){
         REQUIRE(api(25,0)==0 && cpu.BC.B.h==80 && api(0,0)==2);
         cpu.DE.W=0;REQUIRE(api(19,4)==0 && RdZ80(cpu.HL.W+1)==1);
         REQUIRE(api(14,0)==0);
-        REQUIRE(!memcmp(mem[front]+6*256+17,"Row: ",5));
-        REQUIRE(!memcmp(mem[front]+6*256+48,"BPM: ",5));
+        REQUIRE(!memcmp(mem[front]+9*256+1,"Row: ",5));
+        REQUIRE(!memcmp(mem[front]+10*256+52,"BPM: ",5));
         puts("Live master while XM playing OK");
         printf("GS order %d row %d speed %d bpm %d\n",cpu.BC.B.h,cpu.BC.B.l,cpu.DE.B.h,cpu.DE.B.l);
         REQUIRE(api(3,0)==0 && api(4,0)==0 && api(2,0)==0);

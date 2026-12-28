@@ -2,70 +2,80 @@
 import { writeFileSync } from 'node:fs';
 const clock = 1750000;
 const c1 = 440 * 2 ** (-45 / 12);
-const count = 60, perOctave = count / 8;
-const band = p => p ? Math.max(0, Math.round(perOctave * Math.log2(clock / (16 * c1 * p)))) : 255;
+// 60 полос. Плотнее в средних октавах, последние четыре — C-8..B-8.
+const widths=[7,9,9,9,9,8,5,4];
+const start=[0];
+for(const width of widths)start.push(start.at(-1)+width);
+function position(p,k=1){
+    const oct=Math.log2(clock*k/(16*c1*p));
+    if(!p || oct>=8 || oct<-.5) return -1;
+    if(oct<0)return 0;
+    const i=Math.floor(oct);
+    return Math.min(59,start[i]+widths[i]*(oct-i));
+}
 const seq = f => Array.from({length:256}, (_,i) => f(i));
 function page(name,bytes) {
     let out = '    align 256\n'+name+'\n';
     for (let i=0; i<bytes.length; i+=16) out+='    db '+bytes.slice(i,i+16).join(',')+'\n';
     return out;
 }
-// P<256 напрямую, иначе старшие восемь бит + порог внутри группы из 16.
-const coarse = seq(i => band(i*16));
-const threshold = seq(i => {
-    if(i>=16) for(let j=1;j<16;j++) if(band(i*16+j)<coarse[i]) return j;
-    return 16;
-});
-for(let p=256;p<=4095;p++){
-    const i=p>>4;
-    if(coarse[i]-Number((p&15)>=threshold[i])!==band(p)) throw Error('period '+p);
-}
-let out='; Генератор tools/spectrum.mjs. 60 полос, от C-1 до B-8.\n';
-out+=page('ToneFine',seq(band))+page('ToneCoarse',coarse)+page('ToneThreshold',threshold);
-// Суммируем линейные амплитуды, переводим в высоту только после сложения.
-// Полная шкала — один тон на уровне 15. Совпадения ограничены верхней
-// границей. Огибающая и гармоники сохраняют отдельные коэффициенты.
+// В окне 2 четыре массива по 4096 байт, индекс — период без деления.
+// 0xff за пределами шкалы. Гармоники адресуются по своей частоте.
+const periods=Array.from({length:4096},(_,p)=>p);
+const pos=p=>Math.round(8*position(p));
+const bin=(p,k)=>position(p,k)<0?255:Math.min(59,Math.round(position(p,k)));
+const header='; Генератор tools/spectrum.mjs. Изменять только генератор.\n';
+writeFileSync('src/view/spectrum_pitch.inc',header+
+    page('ToneCentre',periods.map(p=>pos(p)<0?255:pos(p)>>3))+
+    page('ToneFraction',periods.map(p=>pos(p)&7))+
+    page('ToneThird',periods.map(p=>bin(p,3)))+
+    page('ToneSecond',periods.map(p=>bin(p,2))));
+
+// Амплитуды 1..15, тон с огибающей, пила и треугольник.
+// До 6 тонов и двух огибающих. Сумма в одной полосе помещается в байт.
 const fullTone=24;
+const levels=Array.from({length:19},(_,v)=>v===0?0:v<=15?
+    Math.max(1,Math.round(fullTone*2**((v-15)/2))):v===16?14:18);
 const scale=seq(i=>Math.min(32,Math.round(32*Math.log1p(i/4)/Math.log1p(fullTone/4))));
-out+='BandFullTone equ '+fullTone+'\n';
-out+=page('BandScale',scale);
-// 1..15: около 3 дБ на ступень. 16: тон с огибающей (24/sqrt(3)).
-// 17: пила, все гармоники 1/k. 18: треугольник, нечётные 1/k².
-const phases=3;
-// Таблица смещений выбирает только столбцы текущей фазы без деления Z80.
-out+=page('BandOffset',seq(i=>38*((i+2)%phases)));
-out+='    align 256\nBandRows\n';
-for(let group=0;group<phases;group++)
-    out+='    dw '+Array.from({length:19},(_,v)=>'Harm'+v+'_'+group).join(',')+'\n';
-for(let v=0; v<=18; v++){
-    const peak=v===0?0:v<=15?Math.max(1,Math.round(fullTone*2**((v-15)/2))):v===16?14:18;
-    const bins=Array(45).fill(0);
-    for(let k=1;k<=41;k+=v===17?1:2){
-        const pos=2+Math.round(perOctave*Math.log2(k));
-        const amplitude=Math.round(peak/(v===18?k*k:k));
-        bins[pos]=Math.max(bins[pos],amplitude);
-        if(k===1) bins[pos-1]=bins[pos+1]=Math.round(amplitude/3);
-    }
-    // На F основную частоту запоминает SpectrumAdd на каждом тике.
-    if(v===15) bins[2]=0;
-    // Пары (смещение, уровень). Совпадение гармоник внутри полосы не суммируем.
-    for(let group=0;group<phases;group++){
-        const pairs=bins.flatMap((a,i)=>a && i%phases===group?[i,a]:[]);
-        out+='Harm'+v+'_'+group+' db '+[...pairs,255].join(',')+'\n';
-    }
+let out=header+page('BandScale',scale);
+// Четыре соседние полосы. Нормировка по максимуму сохраняет высоту
+// одиночного тона F между делениями. Индекс = громкость * 8 + фаза.
+for(let k=-1;k<=2;k++){
+    const bytes=levels.flatMap(amp=>Array.from({length:8},(_,q)=>{
+        const d=q/8, nearest=Math.min(d,1-d);
+        return Math.round(amp*Math.exp((nearest**2-(k-d)**2)/1.05));
+    }));
+    out+=page('BandWeight'+(k+1),bytes);
 }
+// Один обертон. Меандр — третья гармоника, пила — вторая.
+// У треугольника третья даёт меньше единицы в выбранном масштабе.
+out+=page('BandOvertone',levels.flatMap((v,i)=>
+    Array(8).fill(Math.round(v/(i===17?4:i===18?81:9)))));
 writeFileSync('src/view/spectrum_tables.inc',out);
-// Для каждой пары высота/пик четыре кода знаков снизу вверх.
-let glyphs='; Генератор tools/spectrum.mjs. H = high BandTiles + высота, L = пик*4.\n    align 256\nBandTiles\n';
-for(let level=0; level<=32; level++){
-    const bytes=[];
-    for(let peak=0;peak<=32;peak++)for(let q=0;q<4;q++){
-        const n=Math.max(0, Math.min(8,level-q*8));
-        const cap=peak>q*8 && peak<=q*8+8?peak-q*8:0;
-        const base=n*(17-n)/2;
-        const code=base+Math.max(0,cap-n);
-        bytes.push(code?175+code:32);
+// Для каждого пика допустимы высоты 0..peak. Внутри страницы
+// пара (peak,level) адресуется без переноса. INC H даёт следующий знак.
+const rows=[], blocks=[];
+let offset=256;
+for(let peak=0;peak<=32;peak++){
+    if(offset+peak>=256){
+        blocks.push(Array.from({length:4},()=>Array(256).fill(32)));
+        offset=0;
     }
-    glyphs+=page('    ; уровень '+level,bytes);
+    rows.push({block:blocks.length-1,offset});
+    for(let level=0;level<=peak;level++,offset++){
+        for(let q=0;q<4;q++){
+            const n=Math.max(0,Math.min(8,level-q*8));
+            const cap=peak>q*8 && peak<=q*8+8?peak-q*8:0;
+            // A solid bar uses its top pixel as the cap in the preceding group.
+            const body=cap>n?n:Math.max(0,n-1);
+            const code=body*(17-body)/2+Math.max(cap,n)-body;
+            blocks.at(-1)[q][offset]=code?175+code:32;
+        }
+    }
 }
+let glyphs=header+page('BandTileLo',rows.map(r=>r.offset));
+glyphs+=page('BandTileHi',rows.map(r=>'high BandTiles'+r.block));
+blocks.forEach((block,i)=>block.forEach((bytes,j)=>{
+    glyphs+=page(j?'    ; row '+j:'BandTiles'+i,bytes);
+}));
 writeFileSync('src/view/band_tiles.inc',glyphs);

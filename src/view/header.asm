@@ -1,28 +1,9 @@
-; Статические поля перерисовываются только при смене трека, меню или устройства.
+; Статические поля не зависят от тиков плеера.
 DrawHeader
-    call ClearMenuRow
     call CardHeader
-    ld hl,TrackAt
-    call ClearField
-    ld de,TrackAt
-    ld a,(PlayState)
-    or a
-    jr z,.state
-    cp PS_LOADING
-    jr z,.state
-    ld c,AttrTrackLabel
-    ld hl,SongLabel
-    call PutStr
-    ld c,AttrTrackValue
-    ld hl,Title
-    ld b,SongWidth
-    call ShortStr
-    jr .status
-.state
-    ld c,AttrState
-    call StateName
-    ld de,TrackAt
-    call PutStr
+    SETPAGE2 PAGE_VIEW_LUT
+    call DrawTrackInfo
+    RESTPAGE2
 .status
     ld de,StateAt
     ld c,AttrTransport
@@ -38,13 +19,47 @@ DrawHeader
     ld a,PauseGlyph
     call PutCh
 .ready
-    ld de,ErrorAt
-    ld b,60
-    ld c,0
+    ld de,ErrorAt-2
+    ld b,PanelW
+    ld c,InsetPaper
     call Spaces
     ld a,(Error)
     or a
     jr z,.path
+    cp ERR_DISK
+    jr nz,.format
+    ld a,(Source)
+    cp 2
+    jr nc,.generic
+    ld a,(DiskStage)
+    dec a
+    cp 5
+    jr nc,.generic
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,DiskMessages
+    add hl,de
+    call IndirectHL
+    ld de,ErrorAt
+    ld c,InkError
+    call PutStr
+    SETPAGE2 PAGE_VIEW_LUT
+    ld a,(DiskCode)
+    call HexPair
+    RESTPAGE2
+    jr .path
+.generic
+    ld a,ERR_DISK
+    jr .message
+.format
+    cp ERR_FORMAT
+    jr nz,.message
+    SETPAGE2 PAGE_VIEW_LUT
+    call FormatMessage
+    RESTPAGE2
+    jr .path
+.message
     add a,a
     ld e,a
     ld d,0
@@ -60,7 +75,6 @@ DrawHeader
     ld a,1
     ld (TimelineVisible),a
     ld (TimelineDirty),a
-    call DrawTabs
     jp Controls
 
 StateName
@@ -83,8 +97,8 @@ Spaces
 
 ; Имя берём до Pulse_Enter, после перехода EntryBuf уже другой.
 RememberPart
-    ld a,(Scan)
-    call Pulse_Entry
+    ld hl,(Scan)
+    call Pulse_Entry16
     ret c
     inc hl
     ld de,PathPart
@@ -157,9 +171,9 @@ UpdatePath
     ret
 
 DrawPath
-    ld de,TrackLine+FileX
+    ld de,PathAt
     ld c,AttrPath
-    ld b,24
+    ld b,PathWidth
     call Spaces
     ld a,(DriveNo)
     add a,a
@@ -168,9 +182,9 @@ DrawPath
     ld hl,PathNames
     add hl,de
     call IndirectHL
-    ld de,TrackLine+PathTextX
+    ld de,PathTextAt
     call PutStr
-    ld a,FileX+24-1           ; отступ перед правой гранью
+    ld a,PathRight           ; отступ перед правой гранью
     sub e
     ld b,a
     ld hl,PathText
@@ -197,33 +211,85 @@ DrawPath
     pop de
     jp ShortStr
 
+SetupLabel db " Setup ",0
 DrawRange
-    ld de,(#c0+RangeY)*256+FileX+1
+    ld hl,SetupLabel
+    ld de,SetupAt
+    ld c,AttrActive
+    call PutStr
+    ld de,RangeAt
     ld c,InkFileCount
-    ld b,21
+    ld b,RangeWidth
     call Spaces
-    ld de,(#c0+RangeY)*256+FileX+1
-    ld a,(Visible)
+    ld de,RangeAt
+    ld hl,(Visible)
+    ld a,h
+    or a
+    jr nz,.large
+    ld a,l
     or a
     jr z,.first
-    ld a,(Top)
+    ld a,(ListTop)
     inc a
 .first
     call Decimal
     ld a,'-'
     call PutCh
-    ld a,(Top)
+    ld hl,(ListTop)
+    ld a,l
     add a,FileRows
+    jr c,.limit
     ld hl,Visible
     cp (hl)
     jr c,.last
-    ld a,(hl)
+.limit
+    ld a,(Visible)
 .last
     call Decimal
     ld a,'/'
     call PutCh
     ld a,(Visible)
     jp Decimal
+.large
+    ; Keep room for Setup. Display current row / total for long lists.
+    ld hl,(CurrentItem)
+    inc hl
+    call DirectoryNumber
+    ld a,'/'
+    call PutCh
+    ld hl,(Visible)
+DirectoryNumber
+    push bc
+    ld bc,-10000
+    add hl,bc
+    jr nc,.short
+    ld a,'1'
+    call PutCh
+    jr .digits
+.short
+    or a
+    sbc hl,bc
+.digits
+    ld bc,-1000
+    call .digit
+    ld bc,-100
+    call .digit
+    pop bc
+    ld a,l
+    jp TwoDigits
+.digit
+    ld a,'0'-1
+.sub
+    inc a
+    add hl,bc
+    jr c,.sub
+    or a
+    sbc hl,bc
+    push bc
+    ld c,InkFileCount
+    call PutCh
+    pop bc
+    ret
 
 ; Статус из снимка детектора. Маска FX принадлежит AY, даже при другом GS.
 CardHeader
@@ -238,9 +304,13 @@ CardHeader
     jr nz,.present
     ld hl,NoGsLabel
 .present
-    cp GS_NEO_COMPAT
+    cp GS_CLASSIC
     jr nz,.trinity
-    ld hl,NeoName
+    ld a,(GS_RomText)
+    or a
+    jr z,.name
+    ld hl,GS_RomText
+    jr .name
 .trinity
     cp GS_TRINITY
     jr nz,.name

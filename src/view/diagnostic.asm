@@ -24,17 +24,17 @@ DiagOpen
     ld a,(BackPage)
     SETPAGE3 a
     xor a
-    ld hl,#c000
-    ld de,#c001
-    ld bc,36*256-1
+    ld hl,TextBase
+    ld de,TextBase+1
+    ld bc,TextBytes-1
     ld (hl),a
     ldir
     ld hl,Logo
-    ld de,#c203
+    ld de,DiagLogoAt
     ld c,InkDiagAccent
     call PutStr
     ld hl,DiagHeading
-    ld de,#c212
+    ld de,DiagTitleAt
     ld c,InkDiagText
     call PutStr
     ld hl,DiagLabels
@@ -43,7 +43,7 @@ DiagOpen
     or a
     jr z,.gs
     ld d,a
-    ld e,18
+    ld e,DiagLabelX
     inc hl
     ld c,InkDiagLabel
     call PutStr
@@ -51,7 +51,7 @@ DiagOpen
     jr .labels
 .gs
     call Pulse_GSInfo
-    ld de,#c62a
+    ld de,DiagGSAt
     jp nz,.none
     ld hl,Classic
     ld a,b
@@ -60,41 +60,44 @@ DiagOpen
     ld hl,Trinity
     jr .name
 .neo
-    cp GS_NEO_COMPAT
+    cp GS_CLASSIC
     jr nz,.name
-    ld hl,Neo
+    ld a,(GS_RomText)
+    or a
+    jr z,.name
+    ld hl,GS_RomText
 .name
     ld c,InkDiagValue
     call PutStr
-    ld de,#c82a
+    ld de,DiagTotalAt
     ld hl,GS_Total
     ld a,(GS_MemFlags)
     bit 0,a
     call DiagMemory
-    ld de,#c92a
+    ld de,DiagFreeAt
     ld hl,GS_Free
     ld a,(GS_MemFlags)
     bit 1,a
     call DiagMemory
-    ld de,#ca2a
+    ld de,DiagPageAt
     ld a,(GS_LastPage)
     ld c,InkDiagValue
     call ThreeDigits
     ld a,(GS_Kind)
     cp GS_TRINITY
     jr nz,.ay
-    ld de,#cc2a
+    ld de,DiagApiAt
     ld a,(GS_Ver)
     call ThreeDigits
     ld a,'/'
     call PutCh
     ld hl,(GS_Ver+1)
     call DiagNumber
-    ld de,#cd2a
+    ld de,DiagSDAt
     ld a,(Caps)
     bit 2,a
     call DiagFlag
-    ld de,#ce2a
+    ld de,DiagPlayerAt
     ld a,(Caps)
     bit 3,a
     call DiagFlag
@@ -102,7 +105,7 @@ DiagOpen
 .none
     call DiagMissing
 .ay
-    ld de,#d22a
+    ld de,DiagConfigAt
     ld a,(Caps)
     bit 4,a
     jr z,.noAY
@@ -113,14 +116,14 @@ DiagOpen
 .count
     ld c,InkDiagValue
     call PutStr
-    ld de,#d42a
+    ld de,DiagFirstAt
     ld a,(AY_Profile)
     ld hl,AY_FX_Ver
     call DiagChip
     ld a,(Caps)
     bit 5,a
     jr z,.done
-    ld de,#d52a
+    ld de,DiagSecondAt
     ld a,(AY_Profile)
     rrca
     rrca
@@ -132,11 +135,11 @@ DiagOpen
 .noAY
     call DiagMissing
 .done
-    ld de,#da12
+    ld de,DiagNoteAt
     ld hl,DiagNote
     ld c,InkDiagText
     call PutStr
-    ld de,#de12
+    ld de,DiagKeysAt
     ld hl,DiagKeys
     ld c,InkDiagAccent
     call PutStr
@@ -149,7 +152,7 @@ DiagChip
     ld c,InkDiagValue
     call PutPSG
     pop hl
-    ld e,54
+    ld e,DiagFxX
     ld a,(hl)
     or a
     jp z,DiagMissing

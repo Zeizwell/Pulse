@@ -8,7 +8,7 @@
 | SD Евы | XM, S3M | тот же путь, нужен Trinity GS | Есть |
 | SD Trinity | MOD, XM, S3M | FatFs на RP-GS → PSRAM RP-GS, без передачи файла через Еву | Есть с RP-GS v5 |
 | Любая доступная SD | PT2, PT3 | Z80, вывод в IM1 → AY/TS | До 45 056 байт при плагине 4 КиБ |
-| SD Евы | SNDH | Ева → слот RP-AY → сервис Atari | В Pulse не подключено, существуют SDK и пример tools/wcsndh/SNDHPLAY.ASM |
+| SD Евы | SNDH | Ева → слот RP-AY → сервис Atari | SND/SNDH до 120 КиБ, первая песня. Pulse_Query #80 возвращает STAT (32 байта) и JOB_STATUS (7 байт) |
 | SD Trinity | SNDH | RP-GS → RP-AY либо транзит по блокам через Еву | Требуется транспорт, UART для обновлений не является готовым каналом файлов |
 | SD NeoGS | MOD | нативная программа на NeoGS или секторный драйвер совместно с режимом GS | Не подключено. Не считать SD NeoGS обычной SD Z-Controller |
 | Нет GS | Модули AY | локальный Z80 и AY Spectrum | Воспроизведение не требует GS |

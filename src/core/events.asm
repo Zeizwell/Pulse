@@ -27,6 +27,10 @@ ReadAYBytes
     ld c,b
     ld b,0
     push hl
+    ld de,(Length32+2)
+    ld a,d
+    or e
+    jr nz,.ok
     add hl,bc
     jr c,.overflow
     ld de,(Length32)
@@ -42,13 +46,29 @@ ReadAYBytes
     ret
 .ok
     pop hl
-    ld de,(AyModule)
-    add hl,de
     ld a,c
     ld (ByteCount),a
+    ld a,(Format)
+    cp FMT_PSG
+    jr z,.psg
+    ld de,(AyModule)
+    add hl,de
+    ld d,PAGE_AY+1
+    jr .map
+.psg
+    ld a,h
+    rlca
+    rlca
+    and 3
+    add a,PAGE_MUSIC
+    ld d,a
+    res 6,h
+    set 7,h
+.map
     SETPAGE1 PAGE_AY
-    SETPAGE2 PAGE_AY+1
-    SETPAGE3 PAGE_AY+2
+    SETPAGE2 d
+    inc d
+    SETPAGE3 d
     ld a,(ByteCount)
     ld c,a
     ld b,0
@@ -84,147 +104,118 @@ ReadPattern
     or a
     ret
 
-; Событие обновляется при первом коде очередного тика. Пропущенные
-; строки не стирают прошлое событие. Полные 32 бита исключают ложный повтор.
-RecordByte
-    ; C канал, DE адрес кода. Пропустить служебные потоки вне модуля.
-    ld hl,(AyModule)
-    ex de,hl
-    or a
-    sbc hl,de
-    ret c
-    push hl
-    ld de,(Length32)
-    or a
-    sbc hl,de
-    pop hl
-    ret nc
-    ld de,(AyModule)
-    add hl,de
-    ex de,hl
-    push bc
-    call EventPtr
-    push hl
-    push de
-    ld de,AyTicks
-    ld b,4
-.compare
-    ld a,(de)
-    cp (hl)
-    jr nz,.new
-    inc de
-    inc hl
-    djnz .compare
-    jr .ready
-.new
-    ld a,(de)
-    ld (hl),a
-    inc de
-    inc hl
-    djnz .new
-    ld (hl),0
-    inc hl
-    ld (hl),#ff
-    dec hl
-.ready
-    pop de
-    ld a,(hl)
-    cp 19
-    jr nc,.full
-    inc (hl)
-    ld c,a
-    ld b,0
-    inc hl
-    inc hl
-    add hl,bc
-    ld a,(de)
-    ld (hl),a
-    push af
-    add hl,bc
-    ld bc,19
-    add hl,bc
-    ex de,hl
-    ld bc,(AyModule)
-    or a
-    sbc hl,bc
-    ex de,hl
-    ld (hl),e
-    inc hl
-    ld (hl),d
-    ld a,(Format)
-    add a,a
-    ld e,a
-    ld d,0
-    ld hl,NoteRanges
-    add hl,de
-    ld b,(hl)
-    inc hl
-    ld c,(hl)
-    pop af
-    sub b
-    cp c
-    pop hl
-    pop bc
-    ret nc
-    ld de,5
-    add hl,de
-    ld (hl),a
-    ld b,0
-    ld hl,AyNotes
-    add hl,bc
-    add hl,bc
-    ld (hl),a
-    ret
-.full
-    set 7,(hl)
-    pop hl
-    pop bc
-    ret
-
-; Первое значение ноты и размер диапазона в порядке FMT_*.
-NoteRanges
-    db 0,0,#50,96,0,0,0,0,0,0,#80,96
-    assert $-NoteRanges == 2*(FMT_LAST+1)
-
-; Только PT2. В PT3 журнал ведёт PD_LP2. BC указывает на опкод, IX на структуру канала.
-CapturePT
-    push af
-    push hl
-    push de
-    push bc
-    ld d,b
-    ld e,c
-    push ix
-    pop hl
-    ld bc,PTChannels
-    ld a,0
-.find
-    push af
-    ld a,(bc)
-    cp l
-    inc bc
-    jr nz,.next
-    ld a,(bc)
-    cp h
-    jr z,.found
+ ; PT2 хранит ноты в #80..#DF, длину пропуска в #20..#5F.
+; Сканер пропускает параметры и считает скорость точно по границам строк.
+ScanPT2
+    ld b,64
 .next
-    pop af
-    inc bc
-    inc a
-    cp 6
-    jr c,.find
-    jr .exit
-.found
-    pop af
-    ld c,a
-    call RecordByte
-.exit
-    pop bc
-    pop de
-    pop hl
-    pop af
-    ld a,(bc)
+    call ScanRead
+    cp #e1
+    jr nc,.more
+    cp #80
+    ret nc
+    cp #7f
+    jr z,.more
+    cp #70
+    ret z
+    jr nc,.two
+    cp #60
+    jr nc,.more
+    cp #20
+    jr c,.low
+    sub #1f
+    ld (ix+3),a
+    jr .more
+.low
+    cp #10
+    jr nc,.more
+    cp #0f
+    jr nz,.fx
+    call ScanRead
+    ld (ScanSpeed),a
+    jr .more
+.fx
+    cp #0c
+    jr z,.more
+    cp #0d
+    jr nz,.one
+    call ScanRead
+.two
+    call ScanRead
+.one
+    call ScanRead
+.more
+    djnz .next
+    jp ScanUnknown
+
+; A — код, DE — его адрес, IX — ячейка. Значения команд PT2
+; переводим в те же поля, которые использует вид для PT3.
+PT2Code
+    inc de
+    cp #e0
+    jr c,.note
+    jr nz,.sample
+    ld (ix+C_NOTE),NOTE_RELEASE
     ret
-PTChannels
-    dw PT.VARS1+PT.VRS.ChanA+12,PT.VARS1+PT.VRS.ChanB+12,PT.VARS1+PT.VRS.ChanC+12
-    dw PT.VARS2+PT.VRS.ChanA+12,PT.VARS2+PT.VRS.ChanB+12,PT.VARS2+PT.VRS.ChanC+12
+.sample
+    and 31
+    ld (ix+C_INSTR),a
+    ret
+.note
+    cp #80
+    jr c,.env
+    sub #80
+    ld (ix+C_NOTE),a
+    ret
+.env
+    cp #7f
+    jp z,EnvOff
+    cp #70
+    ret z
+    jr c,.orn
+    and 15
+    ld (ix+C_ENV),a
+    ld c,a
+    ld a,(de)
+    ld l,a
+    inc de
+    ld a,(de)
+    ld h,a
+    ld b,FX_ENVELOPE
+    jp AddFx
+.orn
+    cp #60
+    jr c,.skip
+    and 15
+    ld (ix+C_ORN),a
+    ret
+.skip
+    cp #20
+    jr c,.volume
+    sub #1f
+    ld b,FX_SKIP
+    jp SimpleFx
+.volume
+    cp #10
+    jr c,.effect
+    add a,#b0
+    jp PT3Code.vol
+.effect
+    ld b,FX_SPEED
+    cp 15
+    jr z,.param
+    ld b,FX_PORTAMENTO
+    cp 13
+    jr z,.param
+    ld b,FX_SLIDE
+    cp 14
+    jr z,.param
+    cp 12
+    jr nz,.noise
+    xor a
+    jp SimpleFx
+.noise
+    ld b,FX_NOISE
+.param
+    ld a,(de)
+    jp SimpleFx

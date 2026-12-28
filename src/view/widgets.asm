@@ -17,7 +17,7 @@ UiInit
     ld (THEME_ATTR+CLR_SB_THUMB),a
     ld a,ScrollX
     ld (Vsb_Col),a
-    ld a,#c0+FileY
+    ld a,FileStartH
     ld (Vsb_Top),a
     ld a,FileRows
     ld (Vsb_H),a
@@ -33,12 +33,14 @@ UiEvents
     or a
     ret nz
     ld hl,(SV_HOVER)
+    call ControlField
     ld de,(PrevHover)
     ld (PrevHover),hl
     or a
     sbc hl,de
     call nz,ControlsChanged
     ld hl,(SV_PRESSED)
+    call ControlField
     ld de,(PrevPressed)
     ld (PrevPressed),hl
     or a
@@ -48,11 +50,16 @@ ControlsChanged
     ld a,1
     ld (ControlsDirty),a
     ret
-OnTracker
-    ld hl,SelectTracker
-    jr Enqueue
-OnScope
-    ld hl,SelectScope
+; Поле паттерна не подсвечивается. Для отрисовки кнопок это пустой фон.
+ControlField
+    ld de,DeckField
+    or a
+    sbc hl,de
+    ret z
+    add hl,de
+    ret
+OnDeck
+    ld hl,ToggleDeck
     jr Enqueue
 OnPrevious
     ld hl,PreviousTrack
@@ -69,6 +76,9 @@ OnPause
 OnStop
     ld hl,Pulse_Stop
     jr Enqueue
+OnSetup
+    ld hl,SetupOpen
+    jr Enqueue
 OnDrive
     ld hl,Drive
     jr Enqueue
@@ -81,12 +91,24 @@ Enqueue
     ld (Action),hl
     ret
 ListEvent
+    cp EV_PRESS
+    jr z,.press
+    cp EV_DOUBLE
+    jr z,.double
     cp EV_WHEEL
     jr z,Wheel
     cp EV_CLICK
     ret nz
     ld hl,PickRow
     jr Enqueue
+.press
+    xor a
+    ld (ParentDouble),a
+    ret
+.double
+    ld a,1
+    ld (ParentDouble),a
+    ret
 BarEvent
     cp EV_WHEEL
     jr z,Wheel

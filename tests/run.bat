@@ -2,6 +2,10 @@
 setlocal
 cd /d "%~dp0.." || exit /b 1
 call build.bat || exit /b 1
+if defined PULSE_FTC_LIST (
+    if not defined SJASMPLUS set "SJASMPLUS=..\FT2\tools\sjasmplus\sjasmplus.exe"
+    call "%%SJASMPLUS%%" --nologo --inc=. tests/ft1_reference.asm || exit /b 1
+)
 if defined PULSE_COMPARE (
     if not defined SJASMPLUS set "SJASMPLUS=..\FT2\tools\sjasmplus\sjasmplus.exe"
     call "%%SJASMPLUS%%" --nologo --inc=. tests/pts_reference.asm || exit /b 1

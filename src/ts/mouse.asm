@@ -93,7 +93,7 @@ Sprite_init_table
                 db #FF                                                ;конец таблы
 ;------mouse sprite settings 
 
-MOUSE_SFILE_SLOT equ    84        ; стрелка - последняя запись SFILE (0..84): позже в списке - поверх (проверено);
+MOUSE_SFILE_SLOT equ    84        ; S2 above T1, slots 82 and 83 carry LEAP (start.asm)
                                   ; записи с 0 - кнопки и прочая графика интерфейса
                                   ; (кнопки транспорта - записи 0..4, srs/head.asm)
     ASSERT MOUSE_SFILE_SLOT == 84   ; 85 записей SFILE
@@ -168,6 +168,28 @@ Read_Mouse:
 
         ; ВЫБРОС В DMA БЛИТТЕР ПЛИС
         
+        ; SFILE общий для обеих текстовых страниц. Меняем только слот
+        ; 84 и только при изменении координат или формы курсора.
+        ld hl,(MOUSE_X_POS)
+        ld de,(LastMouseX)
+        or a
+        sbc hl,de
+        jr nz,.send
+        ld hl,(MOUSE_Y_POS)
+        ld de,(LastMouseY)
+        sbc hl,de
+        jr nz,.send
+        ld hl,(MOUSE_TILE)
+        ld de,(LastMouseTile)
+        sbc hl,de
+        ret z
+.send
+        ld hl,(MOUSE_X_POS)
+        ld (LastMouseX),hl
+        ld hl,(MOUSE_Y_POS)
+        ld (LastMouseY),hl
+        ld hl,(MOUSE_TILE)
+        ld (LastMouseTile),hl
         ld hl,Cursor_dma_table
         jp set_ports_int        ; мы в прерывании
 
@@ -503,3 +525,7 @@ MOUSE_HAND_DATA:                    ; лапка: кончик пальца - в
 
 
   display     "ACC TABLE",/d,MOUSE_ACC_TABLE 
+
+LastMouseX dw #ffff
+LastMouseY dw #ffff
+LastMouseTile dw #ffff

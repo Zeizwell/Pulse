@@ -14,11 +14,10 @@ FILEX_ENTRY:
         PUSH HL
         POP IY
 
-        LD A,H:CP #80:JP C,FILEX_BAD_POINTER
-        CP #C0:JP NC,FILEX_BAD_POINTER
+        LD A,H:CP high FAT32_APP_END:JP NC,FILEX_BAD_POINTER
         LD DE,FILEX_BLOCK_SIZE
         ADD HL,DE:JP C,FILEX_BAD_POINTER
-        LD A,H:CP #C0:JR C,.block_range_ok
+        LD A,H:CP high FAT32_APP_END:JR C,.block_range_ok
         JP NZ,FILEX_BAD_POINTER
         LD A,L:OR A:JP NZ,FILEX_BAD_POINTER
 .block_range_ok:
@@ -83,7 +82,7 @@ FILEX_FINISH:
 
 FILEX_VALIDATE_BUFFER:
         LD A,B:OR C:RET Z
-        LD A,H:CP #80:JR C,.bad
+        LD A,H:CP high FAT32_DATA_BASE:JR C,.bad
         LD (FILEX_VALIDATE_START),HL
         ADD HL,BC:JR NC,.ok_pop
         LD A,H:OR L:JR Z,.end_64k

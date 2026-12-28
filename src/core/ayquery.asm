@@ -1,17 +1,20 @@
-; Один снимок для всех видов. Сначала копия при DI, дальнейшая работа с ней в main.
+; Снимок регистров и формы R13 принадлежат одному тику.
+; Не даём кадровому IM1 перенастроить DMA посреди команды.
 ReadAY
     ld a,(Format)
     call IsAY
     ld a,ERR_DEVICE
     ret nz
+    ld a,i
     di
-    ld hl,AyData
-    ld de,Reply
-    ld bc,AyDataSize
-    ldir
+    push af
+    CoreCopyWords AyData,Reply,AyDataSize
     ld de,(AyShapes)
     ld ix,RowFront
+    pop af
+    jp po,.done
     ei
+.done
     ld hl,Reply
     ld b,AyDataSize
     xor a
@@ -31,6 +34,83 @@ AYPosition
     ld e,0
     xor a
     ret
+; Поле фиксированной ширины. B — размер, HL — источник, DE — буфер.
+; Оставляем внутренние пробелы, обрезаем края и останавливаемся на NUL.
+AYText
+    ld c,0
+.next
+    ld a,(hl)
+    inc hl
+    or a
+    jr z,.finish
+    cp 33
+    jr c,.space
+    cp 127
+    jr nz,.put
+.space
+    ld a,c
+    or a
+    jr z,.skip
+    ld a,32
+.put
+    ld (de),a
+    inc de
+    inc c
+.skip
+    djnz .next
+.finish
+    ld a,c
+    or a
+    jr z,.end
+    dec de
+    ld a,(de)
+    dec c
+    cp 32
+    jr z,.finish
+    inc de
+.end
+    xor a
+    ld (de),a
+    ret
+
+; HL — начало подписи, DE — граница заголовка, C — длина блока.
+AYHasRoom
+    push hl
+    ld b,0
+    add hl,bc
+    jr c,.bad
+    ex de,hl
+    sbc hl,de
+    pop hl
+    ret
+.bad
+    pop hl
+    ret
+AYMatch
+    ld a,(de)
+    cp (hl)
+    ret nz
+    inc de
+    inc hl
+    djnz AYMatch
+    ret
+
+AYStpTitle
+    ld c,53
+    call AYHasRoom
+    jr c,AYNoText
+    ld de,.signature
+    ld b,28
+    call AYMatch
+    jr nz,AYNoText
+    ld de,AyTitle
+    ld b,25
+    jp AYText
+.signature db "KSA SOFTWARE COMPILATION OF "
+AYNoText
+    xor a
+    ret
+
 AYQuery
     ld a,(Request)
     cp Q_NAME
@@ -90,6 +170,7 @@ ResetAY
     ld (hl),a
     ldir
     ld (AyTitle),a
+    ld (AyAuthor),a
     ld hl,AyNotes
     ld b,6
 .clear

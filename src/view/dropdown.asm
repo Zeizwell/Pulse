@@ -3,7 +3,7 @@
 Drive
     ld a,1
     ld (MenuKind),a
-    call Tr_Send
+    call MenuEdges
     ld a,DriveX
     ld (MenuX),a
     ld a,(Caps)
@@ -18,17 +18,32 @@ Drive
 FilterMenu
     ld a,2
     ld (MenuKind),a
-    call Tr_Send
+    call MenuEdges
     ld a,FilterMenuX
     ld (MenuX),a
     ld a,FMT_LAST+1
     ld (MenuCount),a
     ld a,(Filter)
+    jr MenuOpen
+SetupOpen
+    ld a,SetupKind
+    ld (MenuKind),a
+    ld a,FileX
+    ld (MenuX),a
+    ld a,#ff
+    call Pulse_Theme
+    ld (MenuIndex),a
+    ld a,b
+    ld (MenuCount),a
+    xor a
+    ld (MenuCopy),a
+    ld a,2
+    jr MenuReady
 MenuOpen
     ld (MenuIndex),a
     ld a,1
     ld (MenuCopy),a
-    ld a,1
+MenuReady
     ld (MenuDirty),a
     ld hl,(SV_MOUSE_COL)
     ld (MenuWas),hl
@@ -69,6 +84,8 @@ MenuTick
     jp z,MenuDown
     bit 7,c
     ret nz
+    cp HK_SETUP
+    jp z,MenuCancel
     cp HK_CANCEL
     jp z,MenuCancel
     cp HK_ACCEPT
@@ -96,13 +113,19 @@ MenuTick
     jp Render
 ; CF и A = номер пункта при попадании в раскрытую область.
 MenuHit
+    ld bc,MenuWidth*256+MenuY
+    ld a,(MenuKind)
+    cp SetupKind
+    jr nz,.hit
+    ld bc,FileWidth*256+ThemeY
+.hit
     ld a,(SV_MOUSE_COL)
     ld hl,MenuX
     sub (hl)
-    cp MenuWidth
+    cp b
     jr nc,.miss
     ld a,(SV_MOUSE_ROW)
-    sub MenuY
+    sub c
     ld hl,MenuCount
     cp (hl)
     ret
@@ -129,26 +152,31 @@ MenuClick
     call MenuHit
     jr c,.pick
     ld a,(SV_MOUSE_ROW)
-    cp MenuY-1
+    cp DriveY
     jr nz,MenuCancel
     ld a,(SV_MOUSE_COL)
     sub DriveX
     cp DriveWidth
-    jr c,MenuDrive
+    jp c,MenuDrive
     sub FilterX-DriveX
     cp FilterWidth
-    jr c,MenuFilter
+    jp c,MenuFilter
     jr MenuCancel
 .pick
     ld (MenuIndex),a
 MenuPick
     ld a,(MenuKind)
+    cp SetupKind
+    jr nz,.dropdown
+    ld a,(MenuIndex)
+    call Pulse_Theme
+    ld a,1
+    ld (MenuDirty),a
+    jp Render
+.dropdown
     cp 1
     ld a,(MenuIndex)
     jr nz,.filter
-    ld hl,DriveNo
-    cp (hl)
-    jr z,MenuCancel
     call SelectDrive
     jr .done
 .filter
@@ -165,16 +193,27 @@ MenuPick
     ld (ListDirty),a
     xor a
     ld (MenuKind),a
-    call Tr_Send
+    call MenuEdges
     ld hl,Fields
     call Pulse_Fields
     jp Render
 MenuCancel
+    ld a,(MenuKind)
+    cp SetupKind
+    jr nz,.dropdown
+    xor a
+    ld (MenuKind),a
+    ld hl,Fields
+    call Pulse_Fields
+    ld a,1
+    ld (ListDirty),a
+    jp Render
+.dropdown
     ld a,2
     ld (MenuCopy),a
     xor a
     ld (MenuKind),a
-    call Tr_Send
+    call MenuEdges
     ld hl,Fields
     call Pulse_Fields
     jp Render
@@ -196,18 +235,7 @@ MenuRepaint
     ld (ListDirty),a
     jp Render
 
-; Строка под заголовком. Нижнюю часть окна при закрытии перекроет каталог.
-ClearMenuRow
-    ld de,(#c0+MenuY)*256+FileX
-    ld b,24
-    ld c,0
-.loop
-    xor a
-    call PutCh
-    djnz .loop
-    ret
-
-; Временная подложка двух меню: коды и атрибуты правой части (26x6).
+; Временная подложка двух меню: коды и атрибуты правой части (24 x (FMT_LAST+1)).
 ; Смена диска или фильтра строит новый каталог, Esc восстанавливает старый.
 MenuCopy db 0
 MenuLeft equ FileX & #fe
@@ -246,12 +274,14 @@ DrawMenu
     ld a,(MenuKind)
     or a
     ret z
+    cp SetupKind
+    ret z
     ld a,(MenuDirty)
     or a
     ret z
     xor a
     ld (MenuDirty),a
-    ld d,#c0+MenuY
+    ld d,high MenuAt
 .row
     push af
     ld hl,MenuIndex

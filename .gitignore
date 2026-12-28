@@ -1,4 +1,6 @@
 build/
+/Pulse/
+/Music/
 drivers/fat32/build/
 *.lst
 *.sym

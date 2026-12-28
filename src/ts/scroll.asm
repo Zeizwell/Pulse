@@ -55,6 +55,7 @@ Vsb_Calc
 ;-------- Нарисовать по Vsb_*
 Vsb_Draw
         call Vsb_Calc
+Vsb_Paint
         ld a,(Vsb_Top)              ; ▲
         ld d,a
         ld a,(Vsb_Col)

@@ -6,6 +6,7 @@ GetTrack
     ld hl,TrackData
     ld de,TrackData+T_LIST
     ld ix,AyTitle
+    ld bc,AyAuthor
     xor a
     ret
 RowSupported
@@ -41,17 +42,16 @@ GetRow
     xor a
     ret
 
-; Не блокируем IM1 на 200 байт LDIR. Прерванную публикацией копию
-; повторяем. За один LDIR счётчик тиков не может сделать полный оборот.
+; Публикация из IM1 не должна менять источник или порты DMA в ходе копии.
 CopyRow
-    ld a,(AyTicks)
-    ld hl,RowFront
-    ld de,RowCopy
-    ld bc,RowSize
-    ldir
-    ld hl,AyTicks
-    cp (hl)
-    jr nz,CopyRow
+    ld a,i
+    di
+    push af
+    CoreCopyWords RowFront,RowCopy,RowSize
+    pop af
+    jp po,.done
+    ei
+.done
     xor a
     ret
 ResetRows

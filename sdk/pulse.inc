@@ -70,7 +70,28 @@ FMT_MOD       equ 2
 FMT_XM        equ 3
 FMT_S3M       equ 4
 FMT_PT2       equ 5
-FMT_LAST equ FMT_PT2
+FMT_FTC       equ 6
+FMT_STC       equ 7
+FMT_ASC equ 8
+FMT_STP equ 9
+FMT_SQT equ 10
+FMT_AS0 equ 11
+FMT_PT1 equ 12
+FMT_PSC equ 13
+FMT_PSM equ 14
+FMT_FXM equ 15
+FMT_VTX equ 16
+FMT_YM equ 17
+FMT_PSG equ 18
+FMT_SNDH equ 19
+Q_SNDH_STATUS equ #80 ; Pulse_Query: 32 bytes Atari STAT + 7 bytes JOB_STATUS
+SND_FRAME equ 0
+SND_LENGTH equ 4
+SND_SONG equ 8
+SND_COUNT equ 9
+SND_LOAD equ 12
+SND_PEAK equ 14
+FMT_LAST equ FMT_SNDH
 CAP_GS        equ 1
 CAP_TRIN_GS   equ 2
 CAP_TRIN_SD   equ 4
@@ -114,10 +135,25 @@ Pulse_RequireAY equ PULSE_API+111
 ; IX=GS_Ver (протокол, прошивка LE16 для Trinity). Проверить GS_MemFlags
 ; перед чтением каждого LE24. При отсутствии ответа число не определено.
 Pulse_GSInfo equ PULSE_API+114
-; Pulse_Scope -> A маска чипов (0 нет кадра, 1 AY1, 2 AY2, 3 оба).
-; Если A<>0, HL -> Y8 по A B C доступных чипов, B ширина, C высота.
-; Y=0 сверху. Указатель до следующего FrameWork. Другие регистры не определены.
+; Старый вход Y8 оставлен как «нет данных». Новый вид вызывает Pulse_Fonts
+; перед Present. Вход A=FontTracker3..FontScope6 или 0. Выход A=готовый вид
+; либо 0. На выходе 0 показывать обычный экран. Из регистров гарантирован только A.
 Pulse_Scope equ PULSE_API+120
+Pulse_Fonts equ PULSE_API+123
+; A=index to apply on frame IRQ, #ff=query. A=current, B=count,
+; HL=zero-terminated names at ThemeNameSize stride in resident memory.
+Pulse_Theme equ PULSE_API+126
+; Directory API for large volumes. Zero-based HL, including filtered views.
+; Count returns HL = full count and A = count saturated at 255 for older views.
+Pulse_Entry16 equ PULSE_API+129 ; HL -> HL [type,name,0] in core, CF if invalid
+Pulse_Enter16 equ PULSE_API+132 ; HL directory -> A status
+Pulse_Begin16 equ PULSE_API+135 ; HL file -> A status
+Pulse_Type16  equ PULSE_API+138 ; HL -> A format or zero
+Pulse_Filter16 equ PULSE_API+144 ; A filter, HL visible count. Rebuild after mounting or entering.
+Pulse_Index16 equ PULSE_API+147 ; HL visible index -> HL raw index, CF invalid
+Pulse_Kind16  equ PULSE_API+141 ; HL -> A format, #FF directory, CF invalid
+ThemeNameSize equ 32
+ThemeMax equ 7
 Pulse_Border equ PULSE_API+117 ; A индекс цвета 0..15 из ThemeText
 ; Вызов на границе участков. Сохраняет все регистры, в том числе флаги.
     macro FRAME_MARK shade

@@ -1,85 +1,161 @@
  ; Текст 90x36. Слева 62 колонки, справа 22 и полоса прокрутки.
 FileX equ 65
-FileY equ 8
+FileY equ DriveY+2
 FileWidth equ 22
 FileRows equ 24
 ; Текст TS-Conf: 256 байт на строку, коды с 0, атрибуты с 128.
 ; Адрес = TextBase + Y*TextStride + X.
-TextBase equ #c000
-TextStride equ 256
-TextAttr equ 128
-TitleLine equ TextBase
+FileStartH equ high (TextBase+FileY*TextStride)
+FileLimitH equ FileStartH+FileRows
+FilePanelX equ FileX-1
+FilePanelW equ TextCols-FilePanelX
+FilePairCells equ FilePanelW*WavePairRows
+FileAttrX equ TextAttr+FilePanelX
+PanelX equ 0                       ; панель от края, номера остаются в PatternX
+PanelY equ 4
+PanelW equ FilePanelX-PanelX
+PanelH equ 8
+; Three hardware rows and the visible logo share one vertical centre.
+TitleY equ 1
+TitleRows equ 3
+TitleLine equ TextBase+TitleY*TextStride
+PanelGapX equ 2
+PanelGapY equ 3
+HeaderPad equ CellHeight/2-1
+HeaderTop equ TitleY*CellHeight-HeaderPad
+HeaderEnd equ (TitleY+TitleRows)*CellHeight+HeaderPad
+LogoBlankTop equ 3
+LOGO_X equ PanelX*4+(PanelW*4-LogoWidth)/2
+LOGO_Y equ (HeaderTop+HeaderEnd-LogoHeight-LogoBlankTop)/2
+PathY equ TitleY+TitleRows+1
+DriveY equ PathY+2
 ; Три строки над путём. Отступ текста общий с именем диска.
+PathWidth equ TextCols-FileX-1
 PathTextX equ FileX+1
+PathAt equ TextBase+PathY*TextStride+FileX
+PathTextAt equ PathAt+PathTextX-FileX
+PathRight equ FileX+PathWidth-1
 GsInfoAt equ TitleLine+PathTextX
 RamInfoAt equ GsInfoAt+TextStride
 ChipInfoAt equ RamInfoAt+TextStride
-TrackLine equ TextBase+4*TextStride
-TrackAt equ TrackLine+3
-StateAt equ TrackLine+61
-SongWidth equ StateAt-TrackAt-6-1
-ParamsAt equ TextBase+6*TextStride+3
-TimeAt equ ParamsAt+46
-LongTimeAt equ ParamsAt+40
-ProgressAt equ TextBase+8*TextStride+3
-ErrorAt equ TextBase+12*TextStride+2
-TabY equ 10
-TrackerX equ 46
-TrackerW equ 9
-ScopeX equ TrackerX+TrackerW
-ScopeW equ 7
-TrackerTabAt equ TextBase+TabY*TextStride+TrackerX
+TrackLine equ TextBase+PanelY*TextStride
+PanelPad equ 1
+PanelWidth equ PanelW-2*PanelPad
+TrackAt equ TrackLine+TextStride+PanelPad
+StateAt equ TrackAt+PanelWidth-1
+SongValueAt equ TrackAt+6
+SongWidth equ StateAt-SongValueAt-1
+InfoAt equ TrackAt+TextStride
+InfoValueAt equ InfoAt+(SongValueAt-TrackAt)
+InfoWidth equ SongWidth
+ParamsAt equ InfoAt+2*TextStride
+HexWidth equ 2
+OrderWidth equ HexWidth*2+1
+ClockWidth equ 5               ; ММ:СС
+TimeWidth equ ClockWidth*2+1
+ParamPad equ 9
+OrderValueAt equ ParamsAt+ParamPad
+PatternLabelAt equ ParamsAt+TextStride
+PatternValueAt equ PatternLabelAt+ParamPad
+SpeedLabelAt equ PatternLabelAt+TextStride
+SpeedValueAt equ SpeedLabelAt+ParamPad
+TimeAt equ SpeedLabelAt+PanelWidth-TimeWidth
+TimeLabelAt equ TimeAt-6
+ProgressAt equ OrderValueAt+OrderWidth+2
+ProgressWidth equ PanelW-PanelPad-(low ProgressAt)
+    assert high TrackAt > high TrackLine
+    assert high ProgressAt < high (TextBase+TR_ROW*TextStride)
+    assert low (SpeedValueAt+HexWidth) < TR_COL
+    assert low TimeLabelAt >= TR_COL+(TR_COUNT-1)*TR_STEP/4+4
+    assert low (TimeAt+TimeWidth) == PanelW-PanelPad
+ErrorAt equ TrackLine+PanelH*TextStride+2
+DeckHitHeight equ FlagsY-DeckY+1
 
 ; Паттерн. Перемещаем только символы истории, цвета задаются в TrackerInit.
-PatternX equ 1
-DeckY equ 13
 DeckAt equ TextBase+DeckY*TextStride+PatternX
-ChannelAt equ DeckAt+3         ; после номера строки, под AY начинается нота
-PatternY equ DeckY+2
-ScopeSecondAt equ DeckAt+9*TextStride
-ScopeFirstMeterY equ DeckY+7
-ScopeFlagOffset equ ScopeFirstMeterY-DeckY
-PatternRows equ 8
-PatternWidth equ 62
 PatternAt equ TextBase+PatternY*TextStride+PatternX
 HistoryRows equ PatternRows-1
-CurrentY equ PatternY+HistoryRows
 CurrentAt equ PatternAt+HistoryRows*TextStride
-FirstNoteAt equ CurrentAt+4
-ChannelStep equ 10
-WideStep equ ChannelStep*2
-MeterX equ PatternX+1
-MeterY equ 27
-FlagsY equ 29
-MeterAt equ TextBase+MeterY*TextStride+MeterX
-ScopeMeterAt equ TextBase+FlagsY*TextStride+MeterX
+FirstNoteAt equ CurrentAt+3
+; VU и T E N привязаны к началу волны, а не к номеру строки паттерна.
+NarrowMeterW equ 8
+WideMeterW equ 15
+FlagW equ 4
+NarrowNameX equ TrackerWaveX+1
+WideNamePad equ 3
+NarrowMeterX equ TrackerWaveX+(ChannelStep-NarrowMeterW)/2
+WideMeterX equ TrackerWaveX+(WideStep-WideMeterW)/2
+ScopeMeterX equ ScopeWaveX+(WideStep-WideMeterW)/2
+NarrowFlagPad equ NarrowMeterW-FlagW
+WideFlagPad equ WideMeterW-FlagW
+ScopeFlagX equ ScopeMeterX+WideFlagPad
+ScopeFlagPad equ ScopeFlagX-ScopeMeterX
+ScopeFlagOffset equ ScopeFirstMeterY-DeckY
+NarrowMeterAt equ TextBase+TrackerMeterY*TextStride+NarrowMeterX
+WideMeterAt equ TextBase+TrackerMeterY*TextStride+WideMeterX
+SingleMeterAt equ TextBase+MeterY*TextStride+ScopeMeterX
+UpperMeterAt equ TextBase+ScopeFirstMeterY*TextStride+ScopeMeterX
+LowerMeterAt equ TextBase+ScopeLastMeterY*TextStride+ScopeMeterX
+FlagRowH equ high (TextBase+TrackerHeaderY*TextStride)
+    assert ScopeLastMeterY-ScopeSecondY == ScopeFlagOffset
+    assert NarrowMeterX+5*ChannelStep+NarrowMeterW <= FilePanelX
+    assert TrackerWaveX+WaveColumns <= FilePanelX
+    assert ScopeWaveX+WaveColumns <= FilePanelX
 ShiftWords equ (PatternX+PatternWidth+1)/2
     assert ShiftWords*2 <= FileX
-    assert FirstNoteAt+5*ChannelStep+8 == CurrentAt+PatternWidth
+    assert FirstNoteAt+5*ChannelStep+8+1 == CurrentAt+PatternWidth
 ScrollX equ FileX+FileWidth
 DriveX equ FileX
 DriveWidth equ 9
 FilterX equ DriveX+DriveWidth+1
-FilterWidth equ FileX+24-FilterX
-MenuY equ FileY-1
+FilterWidth equ FileX+PathWidth-FilterX
+MenuY equ FileY
 MenuWidth equ 14
-FilterMenuX equ 89-MenuWidth
-PanelWidth equ 59
-RangeY equ 33
+FilterMenuX equ ScrollX-MenuWidth
+    assert MenuY > DriveY+1 && FilterMenuX+MenuWidth <= ScrollX
+RangeY equ FileY+FileRows+1
+SetupW equ 7
+SetupX equ FileX+FileWidth-SetupW
+SetupAt equ TextBase+RangeY*TextStride+SetupX
+RangeWidth equ SetupX-PathTextX
+SetupKind equ 3
+ThemeY equ FileY+1
+KeysY equ ThemeY+ThemeMax
+RangeAt equ TextBase+RangeY*TextStride+PathTextX
+MenuAt equ TextBase+MenuY*TextStride+FileX
     assert FileRows >= FMT_LAST+1
     assert FileY+FileRows <= RangeY
-    assert ScrollX < 90
-    assert FileX > PanelWidth+3
+    assert ScrollX < TextCols
+    assert PanelPad+PanelWidth <= FilePanelX
 ; В обоих макетах панель каналов занимает строки 13..30 включительно.
 ; Нижний анализатор из макета начинается на y=496/16. Справа остаётся каталог.
-ChannelEndY equ 30
+ChannelEndY equ FlagsY+1
 BandX equ 2
-BandCount equ 60
-BandY equ 31
-BandStart equ (#c0+BandY)*256+BandX
-    assert BandCount+44 == BandInputSize
+BandCount equ WaveColumns
+BandY equ ChannelEndY+1
+BandWellStart equ TextBase+BandY*TextStride+PatternX
+    assert BandX-PatternX == 1 && PatternWidth == BandCount+2
+BandStart equ TextBase+BandY*TextStride+BandX
+    assert BandX+BandCount+2 <= BandInputSize
     assert BandY > ChannelEndY
-    assert BandY+4 <= 36
+    assert BandY+4 <= TextRows
     assert BandX+BandCount <= FileX
 
-WaveTrackerY equ (CurrentY+1)*8+4
+; Диагностика. Одна координата Y для подписи и значения каждой строки.
+DiagLabelX equ 18
+DiagValueX equ 42
+DiagFxX equ DiagValueX+12
+DiagLogoAt equ TextBase+2*TextStride+3
+DiagTitleAt equ TextBase+2*TextStride+DiagLabelX
+DiagGSAt equ TextBase+6*TextStride+DiagValueX
+DiagTotalAt equ TextBase+8*TextStride+DiagValueX
+DiagFreeAt equ TextBase+9*TextStride+DiagValueX
+DiagPageAt equ TextBase+10*TextStride+DiagValueX
+DiagApiAt equ TextBase+12*TextStride+DiagValueX
+DiagSDAt equ TextBase+13*TextStride+DiagValueX
+DiagPlayerAt equ TextBase+14*TextStride+DiagValueX
+DiagConfigAt equ TextBase+18*TextStride+DiagValueX
+DiagFirstAt equ TextBase+20*TextStride+DiagValueX
+DiagSecondAt equ TextBase+21*TextStride+DiagValueX
+DiagNoteAt equ TextBase+26*TextStride+DiagLabelX
+DiagKeysAt equ TextBase+30*TextStride+DiagLabelX

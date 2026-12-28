@@ -9,19 +9,22 @@ Fields
     UI_FIELD TR_COL+2*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,PauseDesc
     UI_FIELD TR_COL+3*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,StopDesc
     UI_FIELD TR_COL+4*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,NextDesc
-    UI_FIELD DriveX,6,DriveWidth,1,FF_BTN|FF_HAND,Bn_Ev,DriveDesc
-    UI_FIELD FilterX,6,FilterWidth,1,FF_BTN|FF_HAND,Bn_Ev,FilterDesc
-    UI_FIELD FileX,4,24,1,FF_HAND,Bn_Ev,ParentDesc
+    UI_FIELD DriveX,DriveY,DriveWidth,1,FF_BTN|FF_HAND,Bn_Ev,DriveDesc
+    UI_FIELD FilterX,DriveY,FilterWidth,1,FF_BTN|FF_HAND,Bn_Ev,FilterDesc
+    UI_FIELD FileX,PathY,PathWidth,1,FF_HAND,Bn_Ev,ParentDesc
     UI_FIELD FileX,FileY,FileWidth,FileRows,FF_HAND,ListEvent,0
     UI_FIELD ScrollX,FileY,1,FileRows,FF_HAND,BarEvent,0
-    UI_FIELD TrackerX,TabY,TrackerW,1,FF_HAND,Bn_Ev,TrackerDesc
-    UI_FIELD ScopeX,TabY,ScopeW,1,FF_HAND,Bn_Ev,ScopeDesc
+DeckField
+    UI_FIELD PatternX,DeckY,PatternWidth,DeckHitHeight,FF_HAND,Bn_Ev,DeckDesc
+    UI_FIELD SetupX,RangeY,SetupW,1,FF_HAND,Bn_Ev,SetupDesc
     db FLD_END
     macro UI_BTN descAction,caption
     dw descAction,caption
     db 0,0,0
     dw 0
     endm
+SetupDesc
+    UI_BTN OnSetup,0
 PreviousDesc
     UI_BTN OnPrevious,0
 NextDesc
@@ -38,13 +41,11 @@ FilterDesc
     UI_BTN OnFilter,FilterText
 ParentDesc
     UI_BTN OnParent,0
-TrackerDesc
-    UI_BTN OnTracker,0
-ScopeDesc
-    UI_BTN OnScope,0
+DeckDesc
+    UI_BTN OnDeck,0
 FilterText db "  Filter "
 FilterExt db "All","  ",0
 
 MenuFields
-    UI_FIELD 0,0,90,36,0,MenuEvent,0
+    UI_FIELD 0,0,TextCols,TextRows,0,MenuEvent,0
     db FLD_END

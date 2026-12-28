@@ -12,7 +12,7 @@ DrawFilename
     or a
     jr z,.plain
     push hl
-    ld b,63
+    ld b,255
 .scan
     ld a,(hl)
     or a
@@ -20,7 +20,7 @@ DrawFilename
     inc hl
     djnz .scan
 .end
-    ld a,63
+    ld a,255
     sub b
     cp 4
     jr c,.noext

@@ -1,5 +1,6 @@
 Backend_Detect
     xor a
+    ld (GS_RomText),a
     ld hl,Cards
     ld de,Cards+1
     ld bc,CardsEnd-Cards-1
@@ -23,20 +24,8 @@ Backend_Detect
     set 0,(hl)
     ld a,GS_CLASSIC
     ld (GS_Kind),a
-    xor a
-    out (#b3),a
-    ld a,#1d
-    call GS_Command
-    ret c
-    call Gsc_Get
-    jr nc,.key
-    cp #8b
-    jr nz,.key
-    ld a,GS_NEO_COMPAT
-    ld (GS_Kind),a
-.key
     call Gsc_Detect
-    ret nc
+    jp nc,ProbeRomVersion
     cp 1
     jr nz,.close
     ld de,Reply
@@ -70,6 +59,61 @@ Backend_Detect
     set 3,(hl)
 .close
     jp Gsc_Close
+; Standard GS ROM banner at #0138. Read "1.05a" via PEEK #17.
+; #1D/#8B is shared by GS and NeoGS and cannot identify hardware.
+; Publish only after validating the full reply, including optional suffix.
+ProbeRomVersion
+    ld hl,#0138
+    ld de,GS_RomText
+.read
+    ld a,l
+    out (#b3),a
+    ld a,#17
+    call GS_Command
+    jr c,.invalid
+    ld a,h
+    out (#b3),a
+    call Gsc_Get
+    jr nc,.invalid
+    ld (de),a
+    inc de
+    inc l
+    ld a,l
+    cp #3d
+    jr nz,.read
+    xor a
+    ld (de),a
+    ld hl,GS_RomText
+    call .digit
+    jr nc,.invalid
+    ld a,(hl)
+    cp "."
+    jr nz,.invalid
+    inc hl
+    call .digit
+    jr nc,.invalid
+    call .digit
+    jr nc,.invalid
+    ld a,(hl)
+    or a
+    ret z
+    cp " "
+    jr z,.trim
+    sub "a"
+    cp 26
+    ret c
+.invalid
+    ld hl,GS_RomText
+.trim
+    ld (hl),0
+    ret
+.digit
+    ld a,(hl)
+    inc hl
+    sub "0"
+    cp 10
+    ret
+
 ; #23 у разных реализаций трактуется по-разному. Для объёма читать
 ; собственные ответы #20 и #21. Не сбрасывать GS, не загружать код в неё.
 ; Обрыв многобайтного ответа не должен превращаться в правдоподобное число.
@@ -148,34 +192,41 @@ ProbeAY
     in e,(c)
     ld a,#ff
     call SelectR0
+    ; Probe both sockets even when #FF is missing. Do not touch R13.
+    ; Last FF read distinguishes independent registers from one shared R0.
     ld a,#55
-    call WriteSelected
-    in a,(c)
-    cp #55
-    jr nz,.restore
+    call ProbeWriteRead
+    ld (AYReadback),a
     ld a,#aa
-    call WriteSelected
-    in a,(c)
-    cp #aa
-    jr nz,.restore
-    ld hl,Caps
-    set 4,(hl)
+    call ProbeWriteRead
+    ld (AYReadback+1),a
     ld a,#fe
     call SelectR0
-    ; Отсеять отсутствующий второй чип с постоянным ответом #55.
     ld a,#aa
-    call WriteSelected
-    in a,(c)
-    cp #aa
-    jr nz,.restore
+    call ProbeWriteRead
+    ld (AYReadback+2),a
     ld a,#55
-    call WriteSelected
-    in a,(c)
-    cp #55
-    jr nz,.restore
+    call ProbeWriteRead
+    ld (AYReadback+3),a
     ld a,#ff
     call SelectR0
-    in a,(c)
+    call ProbeRead
+    ld (AYReadback+4),a
+    ld hl,Caps
+    ld a,(AYReadback)
+    cp #55
+    jr nz,.restore
+    ld a,(AYReadback+1)
+    cp #aa
+    jr nz,.restore
+    set 4,(hl)
+    ld a,(AYReadback+2)
+    cp #aa
+    jr nz,.restore
+    ld a,(AYReadback+3)
+    cp #55
+    jr nz,.restore
+    ld a,(AYReadback+4)
     cp #aa
     jr nz,.restore
     set 5,(hl)
@@ -353,6 +404,17 @@ SelectFXChip
     out (c),d
     ret
 ; A=команда выбора. BC=#FFFD, выбран R0.
+ProbeWriteRead
+    call WriteSelected
+ProbeRead
+    ; Startup only. Give physical YM chips time before the readback.
+    push bc
+    ld b,32
+.wait
+    djnz .wait
+    pop bc
+    in a,(c)
+    ret
 SelectR0
     ld bc,#fffd
     out (c),a
@@ -364,6 +426,3 @@ WriteSelected
     out (c),a
     ld b,#ff
     ret
-    define AYFX_USE_SCOPE
-    include "sdk/trinity_ay.asm"
-    undefine AYFX_USE_SCOPE

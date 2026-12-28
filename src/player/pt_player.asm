@@ -6,7 +6,7 @@
     ifndef PT_RESIDENT
 ; =========================================================================
 ; Pulse / AY API v3. Эталонный адаптер PT3, включая AlCo и пару 02TS.
-; PT2 использует тот же синтезатор, но без строк и фонового расчёта.
+; PT2 и PT3 используют один синтезатор и очередь строк.
 ;
 ; Ядро подключает рабочие страницы в #4000..#FFFF. Код допускает самомодификацию.
 ; End = начало файла. AYPrepare проверил, что весь файл помещается за кодом.
@@ -44,9 +44,9 @@
 ; Для PT3 сохранить подготовленный тик и позицию. Результат не используется.
     AY_ENTRY AY_STOP, StopFile
 
-; #400C QUERY. Основной цикл. ReadAY копирует AyData в Reply при DI,
-; возвращает A=0, HL=Reply, B=AyDataSize или ERR_DEVICE. На выходе EI
-; при успехе. AYQuery заново задаёт HL и B после восстановления страниц.
+; #400C QUERY. Основной цикл. ReadAY копирует AyData в Reply с проверкой кадра,
+; возвращает A=0, HL=Reply, B=AyDataSize или ERR_DEVICE. Флаг IFF сохраняется.
+; AYQuery заново задаёт HL и B после восстановления страниц.
     AY_ENTRY AY_QUERY, Info
 
 ; #400F RESUME. Возврат A=0 без новой инициализации. Следующий IM1
@@ -61,7 +61,7 @@ ResumeFile
 ; Неизвестная длительность (T_TICKS=0) не мешает запуску. A=0.
     AY_ENTRY AY_INIT, PTInit
 
-; #4015 GET_ROW. Только PT3. Скопировать RowFront в RowCopy, вернуть A=0.
+; #4015 GET_ROW. PT2 и PT3. Скопировать RowFront в RowCopy, вернуть A=0.
 ; Сравнение R_SERIAL с DE вызывающего вида выполняет ядро в GetRow.
     AY_ENTRY AY_GET_ROW, CopyRow
 
@@ -72,7 +72,7 @@ ResumeFile
     assert $ == AY_PREPARE+3
 
 ; INIT вызывается после CHECK. Имя и позицию цикла взять из заголовка.
-; Сканер считает время только PT3. Для PT2 остаётся обычный снимок AY.
+; PT2 и PT3 используют общий счётчик тиков и разные декодеры команд.
 PTInit
     call Metadata
     jp PT3Analyze
@@ -129,6 +129,8 @@ CheckFile
     ld a,(ix+15)
     cp 'S'
     jr nz,.single
+    ld a,LoadTSTag
+    ld (LoadStage),a
     call PTTag
     ret nz
     ld l,(ix+4)
@@ -208,6 +210,8 @@ PTTag
 ; IX база, DE размер одной половины, сохранить оба для вызова из 02TS.
 ; Выход A=0/Z или ERR_FORMAT/NZ. Изменяются AF, BC, HL.
 PTHeader
+    ld a,LoadHeader
+    ld (LoadStage),a
     ld hl,202
     or a
     sbc hl,de
@@ -238,6 +242,8 @@ PTHeader
     pop hl
     ld bc,201
     add hl,bc
+    ld a,LoadOrders
+    ld (LoadStage),a
     ld b,(ix+101)
     ld c,0                  ; наибольший индекс для проверки границы
 .orders
@@ -260,6 +266,8 @@ PTHeader
     inc a
     jp nz,InvalidModule
 
+    ld a,LoadTable
+    ld (LoadStage),a
     ; BC = первое допустимое смещение потока после последней тройки
     ; указателей. Не прибавлять базу IX до проверки смещений в файле.
     ld l,(ix+103)
@@ -277,6 +285,8 @@ PTHeader
     sbc hl,de
     jr nc,InvalidModule
 
+    ld a,LoadPointers
+    ld (LoadStage),a
     ; Для распознавания достаточно первой позиции. В ней может стоять
     ; любой паттерн. Для каждого канала проверить BC <= смещение < DE.
     push bc
@@ -345,27 +355,14 @@ PlayFile
     ld a,(is_ts)
     inc a
     ld (AyChips),a
-    ld a,(PTMode)
-    cp 2
-    jp nz,PT3Prime
     xor a
-    ret
-; TICK из IM1. В PT2 оставлен штатный вывод. В PT3 вывод отдельно
-; от расчёта, иначе повторная запись R13 перезапустит огибающую.
+    ld (AyFxActive),a
+    jp PT3Prime
+; Оба формата публикуют уже рассчитанный тик в IM1.
 TickFile
-    ld a,(PTMode)
-    cp 2
-    jp nz,PT3Output
-    call PLAY             ; PT2 вызывает ROUT, если ещё есть данные
-    ld a,(PT3EndPending)
-    or a
-    jp nz,CommitEnd
-    jp Snapshot
+    jp PT3Output
 StopFile
-    ld a,(PTMode)
-    cp 2
-    jp nz,PT3Silence
-    jp MUTE               ; штатный MUTE для PT2
+    jp AYSilence
 Info
     jp ReadAY
 ; Один снимок на тик. Из IM1 нет вызовов экрана и доступа к FAT.
@@ -401,10 +398,14 @@ Snapshot
     ld hl,VARS1+VRS.AYREGS
     ld de,AyRegs
     ld bc,14
-    ldir
+    dup 14
+    ldi
+    edup
     ld hl,VARS2+VRS.AYREGS
     ld bc,14
-    ldir
+    dup 14
+    ldi
+    edup
     ; R13 с битом 7 — пропуск записи. Храним форму отдельно, даже если вид
     ; пропустил тик. Сам буфер и признак ретриггера не меняются.
     ld a,(AyRegs+13)
@@ -473,6 +474,13 @@ Metadata
     ld (AyLength),a
     ld a,(End+102)
     ld (AyLoop),a
+    ; Как в импорте FT2, поля имени и автора PT3 по 32 символа.
+    ld hl,End+66
+    ld de,AyAuthor
+    ld bc,32
+    ldir
+    xor a
+    ld (de),a
     ld hl,End+30
     ld bc,32
 .copy
@@ -567,7 +575,7 @@ PATCH_PT3_SAMPLE equ #18 + 256*(e_-SamCnv-2) ; JR e_ мимо конвертер
 ;         SETUP задан адаптером. Перестраивает таблицы и меняет код в RAM.
 ; PLAY  — один тик обоих чипов. PT3 оставляет результат в AYREGS,
 ;         PT2 сам передаёт его через ROUT. До INIT вызывать нельзя.
-; MUTE  — глушение PT2. Пауза PT3 использует PT3Silence, чтобы сохранить
+; MUTE  — глушение PT2. Пауза PT3 использует AYSilence, чтобы сохранить
 ;         подготовленные значения громкости до возобновления.
 ; Здесь нет собственного HALT или цикла опроса клавиш. Ими управляет ядро.
 
@@ -1089,11 +1097,12 @@ PD2_GLIS SET 2,(IX-12+CHP.Flags)
 	SCF
 	JR PD2_LP2
 
-PT2PD	AND A
+PT2PD   call BeginPT3Channel
+    and a
 
 PD2_LP2	EX AF,AF'
 
-PD2_LOOP CALL CapturePT
+PD2_LOOP CALL LogOpcode
 	INC BC
 	ADD A,#20
 	JR Z,PD2_REL
@@ -1103,7 +1112,7 @@ PD2_LOOP CALL CapturePT
 	INC A
 	JR Z,PD2_EOff
 	ADD A,15
-	JP Z,PD_FIN
+	JP Z,PD3_End
 	JR C,PD2_ENV
 	ADD A,#10
 	JR C,PD2_ORN
@@ -1138,7 +1147,12 @@ PD2_STOP LD (IX-12+CHP.TSlCnt),A
 PD2_REL	LD (IX-12+CHP.Flags),A
 	JR PD2_EXIT
 
-PD2_NOTE LD L,A
+PD2_NOTE exx
+    ld e,c
+    inc e
+    ld (de),a
+    exx
+    ld l,a
 	LD A,(IX-12+CHP.Note)
 	LD (PrNote+1),A
 	LD (IX-12+CHP.Note),L
@@ -1165,7 +1179,7 @@ PD2_EXIT LD (IX-12+CHP.PsInSm),A
 	LD (IX-12+CHP.PsInOr),A
 	LD (IX-12+CHP.CrTnSl),A
 	LD (IX-12+CHP.CrTnSl+1),A
-	JP PD_FIN
+	JP PD3_End
 
 ;PT3 pattern decoder
 PD_OrSm	LD (IX-12+CHP.Env_En),0
@@ -1219,6 +1233,9 @@ PD_LOOP	LD DE,#2010
 ; End выровнен на страницу. Отсечь служебные потоки вне файла.
     assert low End == 0
 PD_LP2
+    call LogOpcode
+    jr PD_Continue
+LogOpcode
     ld hl,(Length32)
     ld a,b
     sub high End
@@ -1258,6 +1275,8 @@ PD_Save
     exx
 PD_Read
     ld a,(bc)
+    ret
+PD_Continue
     INC BC
 	ADD A,E
 	JP C,PD_OrSm
@@ -1906,25 +1925,12 @@ PLAY    LD IY,VARS1+100
 	CALL PLAY_
 	LD A,(is_ts)
 	AND A
-	JR Z,PL_nts
+	ret z
     ld a,(PT3EndPending)
     or a
-    ret nz             ; начало повторного круга не выводим
-; PT3 возвращает управление упаковщику без OUT. Только PT2 идёт в ROUT.
-	LD IY,VARS2+100
-	CALL PLAY_
-PL_nts
-    ld a,(PT3EndPending)
-    or a
-    ret nz             ; начало повторного круга не выводим
-; PT3 возвращает управление упаковщику без OUT. Только PT2 идёт в ROUT.
-	LD A,(PTMode)
-	CP 2
-	RET NZ
-	IF Basic
-	LD IY,#5C3A
-	ENDIF
-
+    ret nz
+    ld iy,VARS2+100
+    jp PLAY_
 ROUT	LD BC,#FFFD
 	LD A,(is_ts)
 	AND A
@@ -2267,7 +2273,7 @@ End
 ; =========================================================================
 ; Буфер PT3 между основным циклом и IM1. Только один производитель.
 ; =========================================================================
-; PT3Ready = 0 — плеер вправе изменять VARS, RowData и PT3EventsNext.
+; PT3Ready = 0 — плеер вправе изменять VARS, RowData и AYEventsNext.
 ; PT3Ready = 1 — IM1 может вывести кадр и опубликовать его. До конца
 ; публикации основной цикл не запускает следующий PLAY.
 ; При опоздании оставляем AY как есть. Повтор тика перезапустил бы R13.
@@ -2278,7 +2284,10 @@ PlayerPump
     jr nz,.idle
     ld a,(Format)
     cp FMT_PT3
+    jr z,.pt
+    cp FMT_PT2
     jr nz,.idle
+.pt
     ld a,(PT3Ready)
     or a
     jr nz,.idle
@@ -2298,7 +2307,7 @@ PT3Prime
     ld bc,RowSize
     ldir
     ld hl,AyEvents
-    ld de,PT3EventsNext
+    ld de,AYEventsNext
     ld bc,6*AyEventSize
     ldir
     ld hl,PT3Regs
@@ -2361,44 +2370,27 @@ PT3Output
     jp nz,CommitEnd
     call PT3Send
     call PT.Snapshot
-    call PT3Levels
-    ld hl,RowData
-    ld de,RowFront
-    ld bc,RowSize
-    ldir
+    call AYLevels
+    CoreCopyWords RowData,RowFront,RowSize
     ld a,(PT3Mask)
     or a
     jr z,.sent
-    ld hl,PT3EventsNext
-    ld de,AyEvents
-    ld bc,6*AyEventSize
-    ldir
+    CoreCopyWords AYEventsNext,AyEvents,6*AyEventSize
 .sent
     xor a
     ld (PT3Ready),a
     ret
-PT3Silence
-    ; Пауза сохраняет готовый кадр. Заглушить второй чип первым, оставить выбранным #FF.
-    ld a,(AyChips)
-    cp 2
-    jr nz,.first
-    ld bc,#fffd
-    ld a,#fe
-    out (c),a
-    call AYMuteSelected
-.first
-    ld bc,#fffd
-    ld a,#ff
-    out (c),a
-    jp AYMuteSelected
 ; HL — AYREGS одного чипа, DE — пакет [R0..R12, R13, признак записи].
 ; Условие из ROUT_ в PTSPlay — бит 7 EnvTp означает пропуск. RLCA переносит
 ; его в CF, CCF и SBC дают #FF при записи и 0 при пропуске. Значения R13
 ; соседних тиков не сравнивать. Повтор той же формы может быть командой.
 ; После OUT признак гасится отдельно у каждого чипа.
 PT3Pack
+    ; Нечётный пакет. R13 обрабатываем отдельно, без округления.
     ld bc,13
-    ldir
+    dup 13
+    ldi
+    edup
     ld a,(hl)
     ld (de),a
     inc de
@@ -2445,23 +2437,6 @@ PT3Chip
     out (c),d
     ret
 
-; На входе чип уже выбран. Обнулить только R10..R8, не трогая форму
-; огибающей и буфер PT3Regs. На выходе A=0, изменены BC, D и флаги.
-AYMuteSelected
-    ld d,10
-.loop
-    ld bc,#fffd
-    out (c),d
-    ld b,#bf
-    xor a
-    out (c),a
-    dec d
-    ld a,d
-    cp 8
-    jr nc,.loop
-    xor a
-    ret
-
 ; =========================================================================
 ; Строка PT3 для Pulse_GetRow. PTSPlay уже выполнил синтез. Здесь разбираем
 ; только команды из журнала PD_LP2, без повторного исполнения.
@@ -2472,14 +2447,14 @@ AYMuteSelected
 ; при входе в декодер, включая строки с несколькими командами.
 ; BC остаётся указателем потока. На пропущенной строке входа сюда нет.
 BeginPT3Channel
-    ld hl,PT3EventsNext
+    ld hl,AYEventsNext
     ld a,e
     cp low (PT.VRS.ChanA+12-100)
     jr z,.chip
-    ld hl,PT3EventsNext+AyEventSize
+    ld hl,AYEventsNext+AyEventSize
     cp low (PT.VRS.ChanB+12-100)
     jr z,.chip
-    ld hl,PT3EventsNext+2*AyEventSize
+    ld hl,AYEventsNext+2*AyEventSize
 .chip
     assert low PT.VARS1 != low PT.VARS2
     ld a,iyl
@@ -2508,13 +2483,10 @@ BeginPT3Channel
     exx
     pop bc
     ret
-    assert AyEventSize == 64 && (PT3EventsNext & 63) == 0
+    assert AyEventSize == 64 && (AYEventsNext & 63) == 0
     assert EventCodes == 6 && EventOffsets == 25 && EventCount == 4
 ; Накопить маску до конца PLAY, чтобы вид получил оба чипа одной строкой.
 PT3MarkRow
-    ld a,(PT.PTMode)
-    cp 2
-    ret z
     bit 0,(iy-100+PT.VRS.ModNum)
     ld a,7
     jr z,.set
@@ -2531,15 +2503,10 @@ PT3MarkEnd
     ld (PT3EndPending),a
     ret
 CommitEnd
-    ld hl,(EndCount)
-    inc hl
-    ld (EndCount),hl
     xor a
     ld (PT3Ready),a
     ld (PT3EndPending),a
-    ld a,PS_READY
-    ld (PlayState),a
-    jp PT3Silence
+    jp AYFinish
 
 PT3Publish
     ld a,(PT3Mask)
@@ -2551,7 +2518,7 @@ PT3Publish
     ld (RowSerial),hl
     ld (RowData+R_SERIAL),hl
     ld ix,RowData+R_CELLS
-    ld iy,PT3EventsNext
+    ld iy,AYEventsNext
     and 7
     jr z,.second
     ld hl,PT.VARS1
@@ -2561,7 +2528,7 @@ PT3Publish
     and 56
     ret z
     ld ix,RowData+R_CELLS+3*CELL_SIZE
-    ld iy,PT3EventsNext+3*AyEventSize
+    ld iy,AYEventsNext+3*AyEventSize
     ld hl,PT.VARS2
 ; HL — VARS, IX — первая ячейка, IY — события первого канала чипа.
 ; Номер паттерна в списке PT3 умножен на три (три указателя подряд).
@@ -2586,13 +2553,17 @@ PT3Group
     ld e,(hl)
     inc hl
     ld d,(hl)
+    ld a,(PT.PTMode)
+    cp 2
     ld a,(de)
+    jr z,.patternReady
     ld b,-1
 .div
     inc b
     sub 3
     jr nc,.div
     ld a,b
+.patternReady
     ld (GroupPattern),a
     pop hl
     ld de,PT.VRS.AdInPtA
@@ -2664,13 +2635,19 @@ PT3Events
     ld bc,EventCodes
     add hl,bc
     ld a,(hl)
-    call PT3Code
+    call PTCode
     pop bc
     inc c
     djnz .next
     ret
 
 ; DE -> opcode. Effects 1..9 are stored in reverse order after the terminator.
+PTCode
+    ld b,a
+    ld a,(PT.PTMode)
+    cp 2
+    ld a,b
+    jp z,PT2Code
 PT3Code
     cp #10
     jp c,PT3Deferred
@@ -2842,41 +2819,6 @@ CellFull
     ret
 PT3Fx db 0,FX_SLIDE,FX_PORTAMENTO,FX_SAMPLE_POS,FX_ORN_POS,FX_GATE,0,0,FX_ENV_SLIDE,FX_SPEED
 
-PT3Levels
-    ld hl,RowData+R_TIME
-    ld b,4
-.inc
-    inc (hl)
-    jr nz,.channels
-    inc hl
-    djnz .inc
-.channels
-    ld ix,RowData+R_CELLS
-    ld hl,AyNotes+1
-    ld a,(RowData+R_CHANNELS)
-    ld b,a
-    ld de,CELL_SIZE
-.loop
-    res 1,(ix+C_FLAGS)
-    ld a,(hl)
-    bit 4,a
-    jr z,.fixed
-    set 1,(ix+C_FLAGS)
-.fixed
-    and 15
-    add a,a
-    add a,a
-    cp 60
-    jr nz,.level
-    ld a,64
-.level
-    ld (ix+C_LEVEL),a
-    inc hl
-    inc hl
-    add ix,de
-    djnz .loop
-    ret
-
 ; =========================================================================
 ; Прогноз длительности PT3 при INIT. Идём по первому модулю без синтеза
 ; и записей в AY. У пары 02TS граница — конец первой половины.
@@ -2887,8 +2829,7 @@ PT3Levels
 ; Настоящий TRACK_END формирует CHECKLP, даже когда оценка недоступна.
 PT3Analyze
     ld a,(NewFormat)
-    cp FMT_PT3
-    jp nz,ScanOK
+
     xor a
     ld hl,TrackData
     ld de,TrackData+1
@@ -2910,22 +2851,33 @@ PT3Analyze
     ld b,a
     ld a,(AyLoop)
     ld (TrackData+T_LOOP),a
+    ld a,(NewFormat)
+    cp FMT_PT2
+    ld hl,PT.End+131
+    ld a,(PT.End)
+    jr z,.header
+    ld hl,PT.End+201
     ld a,(PT.End+100)
+.header
     ld (TrackData+T_SPEED),a
     ld (ScanSpeed),a
     ld a,50
     ld (TrackData+T_HZ),a
-    ld hl,PT.End+201
     ld de,TrackData+T_LIST
 .order
+    ld a,(NewFormat)
+    cp FMT_PT2
     ld a,(hl)
     inc hl
+    ld c,a
+    jr z,.direct
     ld c,-1
 .div
     inc c
     sub 3
     jr nc,.div
     ld a,c
+.direct
     ld (de),a
     inc de
     push hl
@@ -2952,7 +2904,12 @@ PT3Analyze
     ld de,PT.End-1
     add hl,de
     ld (ScanLast),hl
+    ld a,(NewFormat)
+    cp FMT_PT2
+    ld hl,(PT.End+99)
+    jr z,.pt2table
     ld hl,(PT.End+103)
+.pt2table
     inc de
     add hl,de
     ld (ScanTable),hl
@@ -2990,12 +2947,13 @@ PT3Analyze
     pop bc
 .pattern
     ld b,0
-    ld hl,PT.End+201
+    ld hl,TrackData+T_LIST
     add hl,bc
     ld c,(hl)
     ld hl,(ScanTable)
+    dup 6
     add hl,bc
-    add hl,bc
+    edup
     ld ix,ScanVoices
     ld b,3
 .ptr
@@ -3005,8 +2963,20 @@ PT3Analyze
     ld d,a
     push hl
     ld hl,PT.End
+    ld a,(NewFormat)
+    cp FMT_PT2
+    jr nz,.relative
+    push bc
+    ld bc,(PT.End+3)
+    or a
+    sbc hl,bc
+    pop bc
+    add hl,de
+    jr .ptrReady
+.relative
     add hl,de
     jp c,ScanUnknown
+.ptrReady
     ld (ix+0),l
     ld (ix+1),h
     pop hl
@@ -3092,6 +3062,9 @@ ScanOK
     xor a
     ret
 ScanChannel
+    ld a,(NewFormat)
+    cp FMT_PT2
+    jp z,ScanPT2
     ld b,64
     ld de,ScanEffects
 .next

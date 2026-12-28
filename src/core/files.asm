@@ -1,26 +1,40 @@
-; В странице #03 до 248 записей по 64 байта. В конце буфер NXTETY.
-
-DiskBusy
+; During synchronous directory calls the main loop cannot run PlayerPump.
+; Publish the next PT3 packet from the frame IRQ until we return.
+Mount
+    ld hl,MountImpl
+    jr Browse
+EnterDir
+    ld l,a
+    ld h,0
+EnterDir16
+    ld (DirTarget),hl
+    ld hl,EnterImpl
+Browse
+    ld e,a
     ld a,(PlayState)
     cp PS_LOADING
     jr z,.busy
-    ld a,(Format)
-    call IsAY
-    jr nz,.ok
-    ld a,(PlayState)
-    cp PS_PLAYING
-    jr nz,.ok
-.busy ld a,ERR_BUSY
+    push de
+    push hl
+    call PlayerPump
+    pop hl
+    pop de
+    ld a,1
+    ld (DirIO),a
+    ld a,e
+    call .run
+    push af
+    xor a
+    ld (DirIO),a
+    pop af
+    ret
+.run
+    jp (hl)
+.busy
+    ld a,ERR_BUSY
     scf
     ret
-.ok xor a
-    ret
-
-Mount
-    ld e,a
-    call DiskBusy
-    ret c
-    ld a,e
+MountImpl
     cp 2
     jp z,NativeMount
     cp DK_DEVS_OK
@@ -36,83 +50,38 @@ Mount
 .clear
     xor a
     ld (DirCount),a
+    ld hl,0
+    ld (DirTotal),hl
+    ld (FolderCount),hl
     call Disk_Mount
     jp nz,DiskError
-    ld ix,DK_SET_ROOT
-    call Disk_Call
+    call Disk_Root
     jp c,DiskError
     ld a,(Source)
     inc a
     ld hl,Mounted
     or (hl)
     ld (hl),a
-    jr Catalog
+    jp Catalog
 
-EnterDir
+EnterImpl
+    ld hl,(DirTarget)
+    ld a,l
     ld (Selected),a
-    call GetEntry
+    call GetEntry16
     jp c,DiskError
     ld a,(hl)
     or a
     jp nz,DiskError
-    call DiskBusy
-    ret c
     ld a,(Source)
     cp 2
     jp z,NativeEnter
     call FindEntry
     jp c,DiskError
-    ld ix,DK_ENTER
-    call Disk_Call
+    call Disk_Enter
     jp c,DiskError
-Catalog
-    SETPAGE3 PAGE_CORE3
-    xor a
-    ld (DirCount),a
-.next
-    ld ix,DK_NEXT
-    ld de,DirTemp
-    call Disk_Call
-    jr c,.error
-    jr z,.ok
-    cp 1
-    jr nz,.error
-    ld hl,DirTemp+13
-    ld a,(hl)
-    cp '.'
-    jr nz,.size
-    inc hl
-    ld a,(hl)
-    or a
-    jr z,.next
-.size
-    ; Не обрезать имена, иначе FIND может открыть другой файл.
-    ld hl,DirTemp+13
-    ld bc,63
-    xor a
-    cpir
-    jr nz,.next
-    ld a,(DirCount)
-    cp DirMax
-    jr nc,.full
-    call EntryPtr
-    ex de,hl
-    ld hl,DirTemp+12
-    ld bc,64
-    ldir
-    ld hl,DirCount
-    inc (hl)
-    jr .next
-.ok RESTPAGE3
-    xor a
-    ret
-.full RESTPAGE3
-    ld a,ERR_FULL
-    ret
-.error RESTPAGE3
-DiskError
-    ld a,ERR_DISK
-    ret
+    jp Catalog
+    include "src/core/catalog.asm"
 
 EntryPtr
     ld l,a
@@ -126,7 +95,7 @@ EntryPtr
     ld de,#c000
     add hl,de
     ret
-GetEntry
+NativeGetEntry
     ld hl,DirCount
     cp (hl)
     ccf
@@ -146,16 +115,12 @@ FindEntry
     ld a,(hl)
     xor #10
     ld (hl),a
-    ld ix,DK_FIND+256
-    call Disk_Call
-    ret c
-    ret nz
-    scf
-    ret
+    jp Disk_Find
 
 ; Расширение последней части имени, без учёта регистра.
 DetectFormat
     ld hl,EntryBuf+1
+DetectName
     ld de,0
 .loop
     ld a,(hl)
@@ -190,6 +155,9 @@ DetectFormat
     jr nz,.cmp
     pop de
     ld a,b
+    cp FMT_LAST+1
+    ret c
+    ld a,FMT_SNDH
     ret
 .bad
     pop de
@@ -203,7 +171,7 @@ DetectFormat
     or a
     jr nz,.try
     ret
-ExtNames db "PT3",0,"MOD",0,"XM",0,"S3M",0,"PT2",0,0
+ExtNames db "PT3",0,"MOD",0,"XM",0,"S3M",0,"PT2",0,"FTC",0,"STC",0,"ASC",0,"STP",0,"SQT",0,"AS0",0,"PT1",0,"PSC",0,"PSM",0,"FXM",0,"VTX",0,"YM",0,"PSG",0,"SND",0,"SNDH",0,0
 
 LoadFile
     ld b,0
@@ -211,15 +179,23 @@ LoadFile
 BeginLoad
     ld b,1
 StartLoad
+    ld l,a
+    ld h,0
+    jr StartLoad16
+BeginLoad16
+    ld b,1
+StartLoad16
+    ld a,l
     ld (Selected),a
     ld a,b
     ld (AsyncLoad),a
-    ld a,(Selected)
-    call GetEntry
+    call GetEntry16
     jp c,DiskError
     ld a,(hl)
     cp #10
     jp nz,DiskError
+    ld a,LoadExt
+    ld (LoadStage),a
     call DetectFormat
     or a
     jr nz,.type
@@ -227,6 +203,18 @@ StartLoad
     ret
 .type
     ld (NewFormat),a
+    xor a
+    ld (LoadStage),a
+    ld a,(NewFormat)
+    cp FMT_SNDH
+    jr nz,.normal
+    ld a,(Source)
+    cp 2
+    ld a,ERR_DEVICE
+    ret z
+    ld b,CAP_TRIN_AY
+    jr .gs
+.normal
     call IsAY
     jr nz,.sample
     ld b,CAP_AY
@@ -243,6 +231,9 @@ StartLoad
 .load
     call Stop
     or a
+    ret nz
+    ld hl,SndRelease
+    call Backend_Call
     ret nz
     ld a,(Source)
     cp 2
@@ -304,10 +295,9 @@ StartLoad
 .read
     ld a,(ReadPage)
     SETPAGE3 a
-    ld ix,DK_READ
     ld hl,#c000
     ld b,32
-    call Disk_Call
+    call Disk_Read
     ld d,a
     sbc a,a
     ld e,a
@@ -360,7 +350,7 @@ StartLoad
     push af
     ld a,(StreamOpen)
     or a
-    ld hl,GS_End
+    ld hl,StreamAbort
     call nz,Backend_Call
     pop af
     ret

@@ -18,6 +18,8 @@ NativeEnter
     call PickID
     ld a,3
 NativeList
+    ld hl,0
+    ld (FolderCount),hl
     ld hl,DirCount
     ld (hl),0
     call FileCall
@@ -71,6 +73,9 @@ PickID
     ret
 AddEntry
     push hl
+    ld a,(hl)
+    or a
+    call z,CountFolder
     push de
     ld a,(DirCount)
     call IDPtr

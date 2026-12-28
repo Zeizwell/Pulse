@@ -1,6 +1,11 @@
 ; Окно 1, только через Backend_Call либо из IM1. Без адресов интерфейса.
     include "src/player/detect.asm"
+    define AYFX_USE_SCOPE
+    include "sdk/trinity_ay.asm"
+    undefine AYFX_USE_SCOPE
+    include "src/player/scope_defs.inc"
     include "src/player/native.asm"
+    include "src/player/scope_setup.asm"
     include "src/player/scope.asm"
 Backend_MasterRead
     call Gsc_Detect
@@ -38,8 +43,11 @@ MasterFail
     ld a,ERR_TIMEOUT
     ret
 MasterTag db "MAST"
+    include "src/player/sndh.inc"
 Backend_Load
     ld a,(NewFormat)
+    cp FMT_SNDH
+    jp z,SndFinish
     call IsAY
     jp nz,GS_End
     jp AYLoad
@@ -53,6 +61,8 @@ Backend_Play
     or a
     ret nz
     ld a,(Format)
+    cp FMT_SNDH
+    jp z,SndPlay
     call IsAY
     jr nz,.gs
     di
@@ -94,6 +104,9 @@ Backend_Pause
     ld a,(PlayState)
     cp PS_PLAYING
     jr nz,StateError
+    ld a,(Format)
+    cp FMT_SNDH
+    jp z,SndPause
     call Silence
     or a
     ret nz
@@ -101,6 +114,8 @@ Backend_Pause
     jr StateSet
 Silence
     ld a,(Format)
+    cp FMT_SNDH
+    jp z,SndStop
     call IsAY
     ld a,#32
     jp nz,GS_Command
@@ -117,6 +132,8 @@ Backend_Resume
     cp PS_PAUSED
     jr nz,StateError
     ld a,(Format)
+    cp FMT_SNDH
+    jp z,SndResume
     call IsAY
     jr nz,.sample
     ld hl,AY_RESUME
@@ -156,6 +173,9 @@ GS_Command
 
 ; Вместимость GS в байтах, младшим вперёд. Итог распаковки знает сама карта.
 GS_Fits
+    ld a,(NewFormat)
+    cp FMT_SNDH
+    jp z,SndFits
     ld a,#20
     call GS_ReadBytes
     jr nc,.timeout
@@ -174,6 +194,9 @@ GS_Fits
     ret
 
 GS_Push
+    ld a,(NewFormat)
+    cp FMT_SNDH
+    jp z,SndPush
     ld a,(StreamOpen)
     or a
     jr nz,.send

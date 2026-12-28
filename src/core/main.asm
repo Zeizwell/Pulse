@@ -5,6 +5,9 @@
 Interrupt
     push af
     push bc
+    ld a,(RasterActive)
+    or a
+    jp nz,RasterIRQ
     ; Сохранить цвет прерванного блока при переходе через границу кадра.
     ld a,(BorderColor)
     push af
@@ -32,6 +35,9 @@ Interrupt
     SETPAGE2 PAGE_AY+1
     SETPAGE3 PAGE_AY+2
     call AY_TICK
+    ld a,(DirIO)
+    or a
+    call nz,DirectoryPump
     RESTPAGE3
     RESTPAGE2
     RESTPAGE1
@@ -40,6 +46,8 @@ Interrupt
     ld a,(PendingPage)
     or a
     jr z,.noFlip
+    ld hl,(RasterPending)
+    ld (RasterFront),hl
     ld (Scr_Show_Pg),a
     ld bc,VPAGE
     out (c),a
@@ -48,6 +56,10 @@ Interrupt
     xor a
     ld (PendingPage),a
 .noFlip
+    call RasterArm
+    ld a,(ThemePending)
+    or a
+    call nz,ThemeCommit
     call Read_Mouse
     call Read_Input
     pop hl
@@ -66,6 +78,18 @@ Interrupt
     pop af
     ei
     reti
+
+; Already inside IRQ with AY banks mapped. Both PT formats use the same queue.
+DirectoryPump
+    ld a,(PlayState)
+    cp PS_PLAYING
+    ret nz
+    ld a,(Format)
+    cp FMT_PT3
+    jp z,PT3PrepareLocked
+    cp FMT_PT2
+    ret nz
+    jp PT3PrepareLocked
 
 ; TS-Conf BORDER принимает полный индекс CRAM. В простое цвет фона текста.
 BorderMark
@@ -98,63 +122,54 @@ Core_Start
     ld (hl),a
     ldir
     im 1
+    xor a
+    ld bc,VSINTL
+    out (c),a
+    inc b
+    out (c),a
+    ld a,2
+    ld bc,HSINT
+    out (c),a
     ld a,PAGE_TEXT_B
     ld (BackPage),a
     call Font2_Init
-    ld hl,TextDMA
-    call set_ports_int
-    call Spr_Pal_Set
     ld hl,180
     ld de,144
     call Init_Mouse_Sprite
     call Input_Init
     MAPPAGE 1,PAGE_VIEW
+    call ThemeLoad
+    di
+    ld hl,TextDMA
+    call set_ports_int
+    call Spr_Pal_Set
+    ld hl,Tr_ColorsDMA
+    call set_ports_int
     ei
     ld hl,Backend_Detect
     call Backend_Call
     call #4000
 .loop
+    ld a,(SV_FRAMES)
+    ld b,a
+.waitFrame
     halt
+    ld a,(SV_FRAMES)
+    cp b
+    jr z,.waitFrame
     call FrameWork
     jr .loop
 FrameWork
     FRAME_MARK ProfPump
     call PlayerPump
     FRAME_MARK ProfEvents
-    call ScopePump
     call ViewDispatch
     FRAME_MARK ProfPump
     call PlayerPump
     FRAME_MARK ProfIdle
     ret
 
-; Только основной цикл. На других картах и при остановке нет трафика.
-ScopePump
-    ld a,(PlayState)
-    cp PS_PLAYING
-    jr nz,.off
-    ld a,(Format)
-    call IsAY
-    jr nz,.off
-    ld a,(AY_FX_Mask)
-    or a
-    jr z,.off
-    ld a,(AyChips)
-    cp 2
-    jr z,.pump
-    ld a,(AY_FX_Mask)
-    and 1
-    jr z,.off
-.pump
-    SETPAGE1 PAGE_PLAYER
-    call Backend_Scope
-    RESTPAGE1
-    ret
-.off
-    xor a
-    ld (ScopeValid),a
-    ret
-
+    include "src/core/raster.asm"
 ; Обёртка остаётся в ядре. Стек на #4000 растёт вниз.
 Backend_Call
     SETPAGE1 PAGE_PLAYER
@@ -198,7 +213,19 @@ Version
     ld a,PULSE_VERSION
     ret
 Count
+    ld a,(Source)
+    cp 2
+    ld hl,(DirTotal)
+    jr nz,.count
     ld a,(DirCount)
+    ld l,a
+    ld h,0
+.count
+    ld a,h
+    or a
+    ld a,l
+    ret z
+    ld a,255
     ret
 
     include "src/core/views.asm"
@@ -210,6 +237,8 @@ Probe
     ret nz
     xor a
     ld (DirCount),a
+    ld hl,0
+    ld (DirTotal),hl
     ld (Source),a
     ld hl,Backend_Detect
     call Backend_Call
@@ -246,3 +275,39 @@ TextDMA
     db high DMASADDRL,low TextPalette,high DMASADDRH,high TextPalette,high DMASADDRX,PAGE_CORE0
     db high DMADADDRL,(PALET_NUM*32)&255,high DMADADDRH,PALET_NUM>>3,high DMADADDRX,0
     db high DMALEN,15,high DMANUM,0,high DMACTR,DMA_RAM_CRAM,#ff
+
+    align 2
+Tr_Colors
+    ThemeButtons
+    ThemeLogo
+    assert $-Tr_Colors == 64
+Tr_ColorsDMA
+    db #1a,low Tr_Colors,#1b,high Tr_Colors,#1c,PAGE_CORE0
+    db #1d,low (11*32),#1e,high (11*32),#1f,0,#26,31,#28,0,#27,#84,#ff
+; Slots are on the startup page. DMA sees physical RAM regardless of paging.
+ThemeSelect
+    ld hl,ThemeCount
+    ld b,(hl)
+    cp b
+    jr nc,.query
+    ld (ThemeCurrent),a
+    add a,high (ThemeSlots-#8000)
+    ld (ThemePending),a
+.query
+    ld hl,ThemeNames
+    ld a,(ThemeCurrent)
+    ret
+ThemeCommit
+    ld (ThemeDMA+3),a
+    xor a
+    ld (ThemePending),a
+    ld hl,ThemeDMA
+    jp set_ports_int
+    assert PALET_NUM == 13 && SPR_PAL == 14
+ThemeDMA
+    db #1a,0,#1b,0,#1c,PAGE_CORE2
+    db #1d,low (11*32),#1e,high (11*32),#1f,0
+    db #26,63,#28,0,#27,DMA_RAM_CRAM,#ff
+ThemeProgram db 0,"PULSE.SPG",0
+ThemeDir db #10,"PULSE",0
+ThemeFile db 0,"PULSE.INI",0

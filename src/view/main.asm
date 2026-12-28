@@ -1,13 +1,15 @@
 ; Сменная страница #04. Входы и имена ядра только из sdk/pulse.inc.
     device ZXSPECTRUM128
+    include "src/ts/tsconfig.asm"
     include "sdk/pulse.inc"
     include "src/themes/active.inc"
     include "src/ts/input.inc"
     include "src/view/hotkeys.inc"
     include "src/ts/ui.inc"
     include "src/ts/paging.inc"
+    include "src/layout.inc"
     include "src/memory.inc"
-    org #4000
+    org ViewBase
     include "src/view/defs.inc"
     include "src/view/deck.asm"
 ViewBegin
@@ -45,9 +47,29 @@ Tick
     ld a,(MenuKind)
     or a
     jp nz,MenuTick
-    ld a,(Selection)
-    ld (OldSelection),a
+    ld hl,(CurrentItem)
+    ld (OldSelection),hl
     call Pulse_Check
+    cp PS_READY
+    jr nz,.loading
+    ld a,(AdvanceArmed)
+    or a
+    jr z,.input
+    ; CommitEnd enters READY, as does explicit Stop. Only the former
+    ; increments the plugin counter. Consume the event once per play.
+    xor a
+    ld (AdvanceArmed),a
+    ld de,0
+    call Pulse_CheckEnd
+    jr nz,.input
+    ld a,b
+    and TRACK_END
+    jr z,.input
+    ld hl,(PlayingItem)
+    ld bc,1
+    call FindFrom
+    jp .update
+.loading
     cp PS_LOADING
     jr nz,.input
     call Pulse_Sync
@@ -103,9 +125,10 @@ Tick
     ld a,(MenuKind)
     or a
     jp nz,Render
-    ld hl,Selection
-    ld a,(OldSelection)
-    cp (hl)
+    ld hl,(CurrentItem)
+    ld de,(OldSelection)
+    or a
+    sbc hl,de
     jp nz,Render
 .header
     ld a,1
@@ -128,6 +151,8 @@ ViewKey
     xor a
     ret
 Key
+    cp HK_SETUP
+    jp z,SetupOpen
     cp HK_TRACKER
     jp z,SelectTracker
     cp HK_SCOPE
@@ -159,15 +184,44 @@ Key
 PickRow
     ld a,(SV_MOUSE_ROW)
     sub FileY
-    ld hl,Top
-    add a,(hl)
-    ld hl,Visible
-    cp (hl)
+    ld e,a
+    ld d,0
+    ld hl,(ListTop)
+    add hl,de
+    call InList
     jr nc,.none
-    ld hl,Selection
-    cp (hl)
-    jp z,Open
-    ld (hl),a
+    ld de,(CurrentItem)
+    or a
+    sbc hl,de
+    jr nz,.select
+    ex de,hl
+    ; The first row is selected on entry. Do not let the second click
+    ; land in the newly opened parent and launch its first item.
+    call Pulse_Index16
+    call Pulse_Entry16
+    jr c,.none
+    ld a,(hl)
+    or a
+    jp nz,Open
+    inc hl
+    ld a,(hl)
+    cp '.'
+    jp nz,Open
+    inc hl
+    ld a,(hl)
+    cp '.'
+    jp nz,Open
+    inc hl
+    ld a,(hl)
+    or a
+    jp nz,Open
+    ld a,(ParentDouble)
+    or a
+    jp nz,Parent
+    ret
+.select
+    add hl,de
+    ld (CurrentItem),hl
 .none
     xor a
     ret
@@ -181,31 +235,86 @@ Toggle
     jp z,Pulse_Resume
     jp Pulse_Play
 Previous
-    ld a,(Selection)
-    or a
-    ret z
-    dec a
-    ld (Selection),a
-    ld hl,Top
-    cp (hl)
-    jr nc,.ok
-    dec (hl)
-.ok xor a
-    ret
+    ld hl,(CurrentItem)
+    dec hl
+    jr SelectItem
 Next
-    ld a,(Selection)
-    inc a
-    ld hl,Visible
-    cp (hl)
+    ld hl,(CurrentItem)
+    inc hl
+SelectItem
+    call InList
     jr nc,.ok
-    ld (Selection),a
-    ld hl,Top
-    sub (hl)
-    cp FileRows
+    ld (CurrentItem),hl
+    ld de,(ListTop)
+    or a
+    sbc hl,de
+    jr c,.first
+    ld de,FileRows
+    sbc hl,de
     jr c,.ok
-    inc (hl)
+    ld hl,(CurrentItem)
+    ld de,FileRows-1
+    or a
+    sbc hl,de
+    jr .scroll
+.first
+    ld hl,(CurrentItem)
+.scroll
+    ld (ListTop),hl
 .ok xor a
     ret
+; Carry if HL is a valid row. Keep the original index.
+InList
+    push hl
+    ld de,(Visible)
+    or a
+    sbc hl,de
+    pop hl
+    ret
+
+; Above 255 rows the thumb is one cell. Scale the 16-bit position
+; by accumulating the remainder once per cell, never per file.
+DirectoryScroll
+    ld hl,(Visible)
+    ld a,h
+    or a
+    jr nz,.large
+    ld a,l
+    ld (Vsb_Total),a
+    ld a,(ListTop)
+    ld (Vsb_First),a
+    jp Vsb_Draw
+.large
+    ld de,FileRows
+    or a
+    sbc hl,de
+    ex de,hl
+    ld a,(Vsb_H)
+    sub 2
+    ld (Vsb_T),a
+    dec a
+    ld b,a
+    ld hl,0
+    ld c,0
+.loop
+    push bc
+    ld bc,(ListTop)
+    add hl,bc
+    pop bc
+    or a
+    sbc hl,de
+    jr nc,.step
+    add hl,de
+    jr .next
+.step
+    inc c
+.next
+    djnz .loop
+    ld a,c
+    ld (Vsb_Pos),a
+    ld a,1
+    ld (Vsb_Len),a
+    jp Vsb_Paint
 
 SelectDrive
     ld b,a
@@ -216,8 +325,29 @@ SelectDrive
     call Pulse_Mount
     cp ERR_BUSY
     jr z,.restore
+    cp ERR_DISK
+    jr z,.failed
     pop bc
     jr ResetPath
+.failed
+    ; BIND replaced the FAT context. Reopen the previous root so the
+    ; file list, drive label and active sector callbacks agree.
+    pop bc
+    ld a,(DriveNo)
+    cp b
+    ld a,ERR_DISK
+    jr z,ResetPath
+    ld hl,(DiskStage)
+    push hl
+    ld a,b
+    ld (DriveNo),a
+    call Pulse_Mount
+    pop hl
+    ld (DiskStage),hl
+    xor a
+    ld (PathText),a
+    ld a,ERR_DISK
+    jr Refresh
 .restore
     pop af
     ld (DriveNo),a
@@ -237,53 +367,27 @@ Refresh
     pop af
     ret
 Reindex
+    ; Visible positions are valid only in the list that started playback.
+    xor a
+    ld (AdvanceArmed),a
     ld a,1
     ld (ListDirty),a
     ld (HeaderDirty),a
-    xor a
-    ld (Selection),a
-    ld (Top),a
-    ld (Visible),a
-    ld (Scan),a
-    call Pulse_Count
-    ld (Total),a
-.loop
-    ld a,(Total)
-    ld hl,Scan
-    cp (hl)
-    ret z
-    ld a,(hl)
-    call Pulse_Entry
-    ret c
-    ld a,(hl)
-    or a
-    jr z,.take
+    ld hl,0
+    ld (CurrentItem),hl
+    ld (ListTop),hl
     ld a,(Filter)
-    or a
-    jr z,.take
-    ld a,(Scan)
-    call Pulse_Type
-    ld hl,Filter
-    cp (hl)
-    jr nz,.skip
-.take
-    ld hl,Visible
-    ld e,(hl)
-    inc (hl)
-    ld d,0
-    ld hl,Index
-    add hl,de
-    ld a,(Scan)
-    ld (hl),a
-.skip
-    ld hl,Scan
-    inc (hl)
-    jr .loop
+    call Pulse_Filter16
+    ld (Visible),hl
+    ret
 Parent
-    xor a
+    ld a,(PathText)
+    or a
+    jp z,MountDrive
+    ld hl,0
 .loop
-    ld (Scan),a
-    call Pulse_Entry
+    ld (Scan),hl
+    call Pulse_Entry16
     jr c,.root
     ld a,(hl)
     inc hl
@@ -301,49 +405,44 @@ Parent
     or a
     jr z,ChangeDir
 .skip
-    ld a,(Scan)
-    inc a
+    ld hl,(Scan)
+    inc hl
     jr .loop
 .root
     jp MountDrive
 ChangeDir
     call RememberPart
-    ld a,(Scan)
-    call Pulse_Enter
+    ld hl,(Scan)
+    call Pulse_Enter16
     or a
     push af
     call z,UpdatePath
     pop af
     jp Refresh
-IndexAt
-    ld e,a
-    ld d,0
-    ld hl,Index
-    add hl,de
-    ld a,(hl)
-    ret
 Open
-    ld a,(Visible)
-    or a
-    ret z
-    ld a,(Selection)
-    call IndexAt
-    ld (Scan),a
-    call Pulse_Entry
+    ld hl,(CurrentItem)
+    call Pulse_Index16
+    jr c,.empty
+    ld (Scan),hl
+    call Pulse_Entry16
+    jr c,.empty
     ld a,(hl)
     or a
     jr z,ChangeDir
     inc hl
     ld de,Pending
-    ld bc,63
+    ld bc,62
     ldir
-    ld a,(Scan)
-    call Pulse_Begin
+    xor a
+    ld (AdvanceArmed),a
+    ld hl,(Scan)
+    call Pulse_Begin16
     or a
     ret nz
     call Pulse_Check
     cp PS_LOADING
     jr nz,StartTitle
+.empty
     xor a
     ret
 StartTitle
@@ -353,10 +452,23 @@ StartTitle
     ld de,Title
     ld bc,63
     ldir
-    jp Pulse_Play
+    call Pulse_Play
+    or a
+    ret nz
+    ld hl,(CurrentItem)
+    ld (PlayingItem),hl
+    ld a,1
+    ld (AdvanceArmed),a
+    xor a
+    ret
 
 ; Рисуем только при изменении. Вызов Pulse_Entry восстанавливает окно 3.
 Render
+    ; Low-byte mirrors retained for ABI v3.
+    ld a,(CurrentItem)
+    ld (Selection),a
+    ld a,(ListTop)
+    ld (Top),a
     FRAME_MARK ProfCopy
     call Pulse_Copy
     FRAME_MARK ProfFiles
@@ -370,11 +482,16 @@ Render
     inc a
     ld (DeckDirty),a
     xor a
-    ld hl,#c000
-    ld de,#c001
-    ld bc,36*256-1
+    ld hl,TextBase
+    ld de,TextBase+1
+    ld bc,TextBytes-1
     ld (hl),a
     ldir
+    ld hl,LogoRect
+    call Pulse_Rect
+    ld c,AttrPanel
+    ld a,32
+    call Pulse_Fill
     ld hl,PanelRect
     call Pulse_Rect
     ld c,AttrPanel
@@ -400,16 +517,19 @@ Render
     ld (ListDirty),a
     jr .all
 .checkTop
-    ld a,(Top)
-    ld hl,LastTop
-    cp (hl)
+    ld hl,(ListTop)
+    ld de,(LastTop)
+    or a
+    sbc hl,de
     jr nz,.all
-    ; DMA перенёс предыдущий кадр. Меняются только две полосы атрибутов.
-    ld a,(Selection)
-    ld hl,LastSelection
-    cp (hl)
+    ld hl,(CurrentItem)
+    ld de,(LastSelection)
+    sbc hl,de
     jp z,.end
-    ld a,(hl)
+    ld a,(Visible+1)
+    or a
+    call nz,DrawRange
+    ld a,(LastSelection)
     call RowAddress
     ld l,RowColor
     ld a,(hl)
@@ -420,23 +540,19 @@ Render
     call PaintAttr
     jp .end
 .all
+    ld hl,0
+    ld (WaveCache),hl
     call DrawRange
-    ld a,(Visible)
-    ld (Vsb_Total),a
-    ld a,(Top)
-    ld (Vsb_First),a
-    call Vsb_Draw
-    ld a,(Top)
-    ld (Scan),a
-    ld a,#c0+FileY
+    call DirectoryScroll
+    ld hl,(ListTop)
+    ld (Scan),hl
+    ld a,FileStartH
     ld (Line),a
 .row
-    ld a,(Scan)
-    ld hl,Visible
-    cp (hl)
-    jr nc,.blank
-    call IndexAt
-    call Pulse_Entry
+    ld hl,(Scan)
+    call Pulse_Index16
+    jr c,.blank
+    call Pulse_Entry16
     jr c,.blank
     ld a,(Line)
     ld d,a
@@ -464,47 +580,50 @@ Render
     inc e
     djnz .space
 .attr
-    ld h,d
-    ld l,RowColor
-    ld a,(Scan)
-    ld de,Visible
-    ex de,hl
-    cp (hl)
-    ex de,hl
+    ld hl,(Scan)
+    call InList
     jr nc,.empty
-    ld de,Selection
-    ex de,hl
-    cp (hl)
-    ex de,hl
+    ld de,(CurrentItem)
+    or a
+    sbc hl,de
+    ld a,(Line)
+    ld h,a
+    ld l,RowColor
     ld a,(hl)
     jr nz,.paint
     ld a,AttrSelection
     jr .paint
 .empty
-    xor a
+    ld a,(Line)
+    ld h,a
+    ld a,InsetPaper
 .paint
     call PaintAttr
-    ld hl,Scan
-    inc (hl)
+    ld hl,(Scan)
+    inc hl
+    ld (Scan),hl
     ld hl,Line
     inc (hl)
     ld a,(hl)
-    cp #c0+FileY+FileRows
+    cp FileLimitH
     jr c,.row
 .end
-    ld a,(Top)
-    ld (LastTop),a
-    ld a,(Selection)
-    ld (LastSelection),a
+    ld hl,(ListTop)
+    ld (LastTop),hl
+    ld hl,(CurrentItem)
+    ld (LastSelection),hl
     SETPAGE2 PAGE_VIEW_LUT
     call DrawDeck
     call DrawLevels
-    call DrawScopes
     FRAME_MARK ProfPattern
     call DrawTimeline
+    ld a,(MenuKind)
+    cp SetupKind
+    call z,DrawSetup
     RESTPAGE2
     FRAME_MARK ProfMenu
     call DrawMenu
+    call DrawScopes
     RESTPAGE3
     ld a,(BackPage)
     jp Pulse_Present
@@ -512,7 +631,7 @@ Render
 RowAddress
     ld hl,Top
     sub (hl)
-    add a,#c0+FileY
+    add a,FileStartH
     ld h,a
     ret
 PaintAttr
@@ -532,6 +651,10 @@ PaintAttr
 ClearField
     ld (FieldRect),hl
     ld hl,FieldRect
+    jr ClearPanelRect
+ClearParams
+    ld hl,ParamsRect
+ClearPanelRect
     call Pulse_Rect
     ld a,' '
     ld c,AttrPanel
@@ -573,10 +696,20 @@ PutPSG
     pop de
     jp PutStr
     include "src/view/strings.inc"
+    include "src/view/panel_edges.asm"
     include "src/view/vars.inc"
-    assert $ <= #8000
-    savebin "build/view.bin",#4000,$-#4000
-    org #8000
+    include "src/view/scope_edges.asm"
+    assert $ <= ViewLutBase
+    savebin "build/view.bin",ViewBase,$-ViewBase
+    org ViewLutBase
     include "src/view/tables.inc"
-    assert $ <= #c000
-    savebin "build/view_lut.bin",#8000,$-#8000
+    include "src/view/settings.asm"
+    include "src/view/load_error.asm"
+    include "src/view/track_info.asm"
+    assert $ <= ViewWindow3
+    savebin "build/view_lut.bin",ViewLutBase,$-ViewLutBase
+
+    org ViewLutBase
+    include "src/view/spectrum_pitch.inc"
+    assert $ == ViewWindow3
+    savebin "build/spectrum.bin",ViewLutBase,$-ViewLutBase

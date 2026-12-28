@@ -270,7 +270,7 @@ FAT_VALIDATE_STREAM:
         CALL WDOS_EXT.FAT_REQUIRE_OPEN
         RET C
         LD A,B:OR A:JP Z,FAT_BAD_ARGUMENT
-        LD A,H:CP #80:JR C,FAT_BAD_BUFFER
+        LD A,H:CP high FAT32_DATA_BASE:JR C,FAT_BAD_BUFFER
         PUSH HL
         LD A,B
         LD D,A,E,0
@@ -324,13 +324,12 @@ FAT_SKIP:
 FAT_APPEND:
         CALL FAT_REQUIRE_FILE
         RET C
-        LD A,H:CP #80
+        LD A,H:CP high FAT32_DATA_BASE
         JP C,FAT_BAD_BUFFER
         JP WDOS.APPEND
 FAT_FILEX:
         ; QUERY_CAPS доступен до подключения устройства и монтирования тома.
-        LD A,H:CP #80:JP C,FAT_BAD_BUFFER
-        CP #C0:JP NC,FAT_BAD_BUFFER
+        LD A,H:CP high FAT32_APP_END:JP NC,FAT_BAD_BUFFER
         PUSH HL
         INC HL:INC HL
         LD A,(HL)

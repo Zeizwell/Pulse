@@ -42,13 +42,8 @@ DrawLevels
     ld a,WideStep
 .step
     ld (MeterStep),a
+    call MeterOrigin
     ld iy,MeterCache
-    ld de,MeterAt
-    ld a,(DeckMode)
-    or a
-    jr nz,.first
-    ld d,high (TextBase+ScopeFirstMeterY*TextStride)
-.first
     call MeterThree
     ld a,(DeckChannels)
     cp 6
@@ -58,117 +53,117 @@ DrawLevels
     ret c
     ld bc,14
     add ix,bc
+    ld bc,3
+    add iy,bc
     ld a,(DeckMode)
     or a
     jr nz,MeterThree
-    ld de,ScopeMeterAt
+    ld de,LowerMeterAt
+
+; Адреса флагов и уровня вычисляются один раз на тройку.
+; IX указывает на R7, IY — на три последних ключа этой тройки.
 MeterThree
-    ld h,(ix+0)
-    ld b,3
-.loop
-    push bc
     push de
-    ; Ключ кэша: R8..10 в битах 0..4, шум в бите 5, тон в бите 6.
-    ld a,(ix+1)
+    call MeterFlags
+    ex de,hl
+    pop de
+    or a
+    sbc hl,de
+    ld (MeterFlagDelta),hl
+    ; F обновляется независимо от уровня и R7. В PT3 маска равна нулю.
+    ld a,(AyFxActive)
+    ld b,a
+    ld a,iyl
+    cp low MeterCache
+    ld a,b
+    jr z,.fx
+    rrca
+    rrca
+    rrca
+.fx
+    and 7
+    cp (iy+6)
+    jr z,.cached
+    ld (iy+6),a
+    push de
+    add hl,de
+    set 7,l
+    inc l
+    inc l
+    inc l
+    ld b,3
+    ld c,a
+    ld a,(MeterStep)
+    ld e,a
+.flag
+    rrc c
+    ld (hl),InkFlagOff
+    jr nc,.advance
+    ld (hl),InkFlagOn
+.advance
+    ld a,l
+    add a,e
+    ld l,a
+    djnz .flag
+    pop de
+.cached
+    dup 3,voice
+    ld l,(ix+0)
+    ld h,high MeterMixer+voice
+    ld a,(ix+1+voice)
+    and 31
+    or (hl)
+    cp (iy+voice)
+    jr z,2F
+    push de
+    bit 7,(iy+voice)
+    call nz,MeterInit
+    ld (iy+voice),a
+    ld hl,(MeterFlagDelta)
+    add hl,de
+    ex de,hl
+    ld l,a
+    set 7,e
+    ld h,high MeterTone
+    dup 2
+    ld a,(hl)
+    ld (de),a
+    inc h
+    inc e
+    edup
+    ld a,(hl)
+    ld (de),a
+    pop de
+    push de
+    ld a,l
     and 31
     ld l,a
-    ld a,h
-    and 1
-    rrca
-    rrca
-    ld c,a
-    ld a,h
-    and 8
-    rlca
-    rlca
-    or c
-    or l
-    cp (iy+0)
-    jp z,.unchanged
-    ; Постоянные знаки пишем при первой отрисовке канала. В обычном
-    ; кадре меняем только атрибуты, которые видны после переключения.
-    bit 7,(iy+0)
-    call nz,MeterInit
-    ld (iy+0),a
-    ; Код R8..R10 индексирует начало 8/15 атрибутов, включая E.
-    push hl
     ld h,high MeterNarrow
-    ld b,8
+    set 7,e
     ld a,(MeterStep)
     cp ChannelStep
-    jr z,.bar
+    jr z,1F
     inc h
-    ld b,15
-.bar
+1
     ld l,(hl)
-    ld h,high MeterAttr
-    set 7,e
-    ld a,b
-    ld c,b
-    cp 8
-    jr z,.short
-    dup 7
+    ld h,high MeterShortColors
+    ld bc,WideMeterW
+    cp ChannelStep
+    jr z,3F
+    dec h                     ; MeterLongColors
+    dup WideMeterW-NarrowMeterW
     ldi
     edup
-.short
-    dup 8
+3
+    dup NarrowMeterW
     ldi
     edup
-    pop hl
     pop de
-    push de
-    ld a,(DeckMode)
-    or a
-    jr z,.above
-    ld d,high ScopeMeterAt
-    jr .flags
-.above
-    ld a,d
-    sub ScopeFlagOffset
-    ld d,a
-    ld a,e
-    add a,10
-    ld e,a
-.flags
-    set 7,e
-    ld c,InkFlagOff
-    ld b,InkFlagOn
-    ld a,c
-    bit 0,h
-    jr nz,.tone
-    ld a,b
-.tone
-    ld (de),a
-    inc e
-    inc e
-    ld a,c
-    bit 4,l
-    jr z,.env
-    ld a,b
-.env
-    ld (de),a
-    inc e
-    inc e
-    ld a,c
-    bit 3,h
-    jr nz,.noise
-    ld a,b
-.noise
-    ld (de),a
-.unchanged
-    inc iy
-    pop de
+2
     ld a,(MeterStep)
     add a,e
     ld e,a
-    srl h
-    inc ix
-    pop bc
-    dec b
-    jp nz,.loop
-    dec ix
-    dec ix
-    dec ix
+    edup
     ret
 
 MeterInit
@@ -176,9 +171,9 @@ MeterInit
     push de
     ld a,(MeterStep)
     cp ChannelStep
-    ld b,8
+    ld b,NarrowMeterW
     jr z,.bar
-    ld b,15
+    ld b,WideMeterW
 .bar
     ld a,GLYPH_LEVEL
 .fill
@@ -187,29 +182,70 @@ MeterInit
     djnz .fill
     pop de
     push de
-    ld a,(DeckMode)
-    or a
-    jr z,.scope
-    ld d,high ScopeMeterAt
-    jr .flags
-.scope
-    ld a,d
-    sub ScopeFlagOffset
-    ld d,a
-    ld a,e
-    add a,ChannelStep
-    ld e,a
-.flags
-    ld a,'T'
+    call MeterFlags
+    ld a,GLYPH_TONE
     ld (de),a
     inc e
-    inc e
-    ld a,'E'
+    ld a,GLYPH_ENV
     ld (de),a
     inc e
+    ld a,GLYPH_NOISE
+    ld (de),a
     inc e
-    ld a,'N'
+    ld a,GLYPH_FX
     ld (de),a
     pop de
     pop af
+    ret
+
+; Начало шкал первой тройки. Вторая тройка Tracker продолжает тот же ряд.
+MeterOrigin
+    ld a,(DeckMode)
+    or a
+    ld a,(DeckChannels)
+    jr z,.scope
+    cp 6
+    ld de,NarrowMeterAt
+    ret z
+    ld de,WideMeterAt
+    ret
+.scope
+    cp 6
+    ld de,UpperMeterAt
+    ret z
+    ld de,SingleMeterAt
+    ret
+
+; Одна формула для записи символов и обновления их атрибутов.
+; DE = начало шкалы канала. Сохраняет BC, HL и оба индексных регистра.
+MeterFlags
+    ld a,(DeckMode)
+    or a
+    jr z,.scope
+    ld d,FlagRowH
+    ld a,(DeckChannels)
+    cp 6
+    ld a,e
+    jr z,.narrow
+    add a,WideFlagPad
+    ld e,a
+    ret
+.narrow
+    add a,NarrowFlagPad
+    ld e,a
+    ret
+.scope
+    ld a,(DeckChannels)
+    cp 6
+    jr z,.header
+    ld d,high (TextBase+(ScopeSingleY-1)*TextStride)
+    jr .wideFlag
+.header
+    ld a,d
+    sub ScopeFlagOffset
+    ld d,a
+.wideFlag
+    ld a,e
+    add a,ScopeFlagPad
+    ld e,a
     ret

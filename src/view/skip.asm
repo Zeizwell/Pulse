@@ -1,44 +1,47 @@
-; Ищем поддерживаемый формат в отфильтрованном списке. Не заходим в папки.
-; У края списка остаёмся на прежнем треке. Направление хранится в D.
+; BC = +1 или -1. Поиск по видимому списку без повторного чтения SD.
 PreviousTrack
-    ld d,-1
+    ld bc,-1
     jr FindTrack
 NextTrack
-    ld d,1
+    ld bc,1
 FindTrack
-    ld a,(Selection)
+    ld hl,(CurrentItem)
+FindFrom
+    ; Проверяем не больше Visible записей, включая исходную последней.
+    ; Единственный трек повторится, каталог без музыки не зациклит поиск.
+    ld de,(Visible)
 .next
-    add a,d
-    ld hl,Visible
-    cp (hl)
-    jr nc,.none
+    ld a,d
+    or e
+    ret z
+    dec de
     push de
-    push af
-    call IndexAt
-    call Pulse_Type
+    add hl,bc
+    call InList
+    jr c,.check
+    ld hl,0
+    bit 7,b
+    jr z,.check
+    ld hl,(Visible)
+    dec hl
+.check
+    push bc
+    push hl
+    call Pulse_Index16
+    jr c,.none
+    call Pulse_Type16
     or a
-    jr nz,.found
-    pop af
+    pop hl
+    pop bc
     pop de
-    jr .next
-.found
-    pop af
-    pop de
-    ld (Selection),a
-    ld hl,Top
-    cp (hl)
-    jr c,.scroll
-    sub (hl)
-    cp FileRows
-    jr c,.open
-    ld a,(Selection)
-    sub FileRows-1
-.scroll
-    ld (hl),a
-.open
+    jr z,.next
+    call SelectItem
     ld a,1
     ld (HeaderDirty),a
     jp Open
 .none
+    pop hl
+    pop bc
+    pop de
     xor a
     ret

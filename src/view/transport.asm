@@ -6,8 +6,8 @@ Tr_Init
     jr nz,.show
     SETPAGE3 PAGE_SPRITE
     ld hl,Tr_Logo
-    ld de,#c000
-    ld a,24
+    ld de,ViewWindow3
+    ld a,LogoHeight
 .logo
     ld bc,64                 ; 128 пикселей, два спрайта по 64
     ldir
@@ -16,7 +16,7 @@ Tr_Init
     dec a
     jr nz,.logo
     ld hl,Tr_Frames
-    ld de,#c000+TR_TILE*4
+    ld de,ViewWindow3+TR_TILE*4
     ld a,TR_COUNT*2
 .frame
     push af
@@ -37,21 +37,15 @@ Tr_Init
     pop af
     dec a
     jr nz,.frame
-    call BuildEdges
+    call BuildScopeEdges
     RESTPAGE3
-    ld hl,Tr_ColorsDMA
-    call set_ports
     ld a,1
     ld (Tr_Built),a
 .show
+    call PanelOpen
     ld a,#24                ; ACT и высота логотипа 24 пикселя
     ld (Tr_LogoSAT+1),a
     ld (Tr_LogoSAT+7),a
-    ld a,#22
-    ld (Tr_PathSAT+1),a
-    ld (Tr_PathSAT+7),a
-    ld (Tr_DriveSAT+1),a
-    ld (Tr_FilterSAT+1),a
 Tr_Update
     ld ix,Fields
     ld iy,Tr_SAT
@@ -96,10 +90,14 @@ Tr_Update
 
 ; Перед переключением страницы отключить спрайты вида. Курсор принадлежит ядру.
 Tr_Leave
-    call WaveHide
+    xor a
+    call ScopeEdges
+    call PanelClose
+    xor a
+    call Pulse_Fonts
     ld hl,Tr_SAT+1
     ld de,6
-    ld b,TR_COUNT+6
+    ld b,TR_COUNT+2
 .hide
     res 5,(hl)
     add hl,de
@@ -107,21 +105,6 @@ Tr_Leave
     call Tr_Send
     jp Pulse_Sync
 Tr_Send
-    ld a,(MenuKind)
-    ld b,DriveTile
-    ld c,FilterTile
-    dec a
-    jr nz,.filter
-    ld b,DriveTile+PressedOffset
-.filter
-    dec a
-    jr nz,.save
-    ld c,FilterTile+PressedOffset
-.save
-    ld a,b
-    ld (Tr_DriveSAT+4),a
-    ld a,c
-    ld (Tr_FilterSAT+4),a
     ld hl,Tr_Dma
     jp set_ports
     include "src/view/edges.asm"

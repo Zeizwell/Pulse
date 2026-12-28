@@ -51,18 +51,19 @@
     jp BorderMark
     assert $ == Pulse_Scope
     jp ReadScope
+    assert $ == Pulse_Fonts
+    jp ScopePump
+    assert $ == Pulse_Theme
+    jp ThemeSelect
+    assert $ == Pulse_Entry16
+    jp GetEntry16
+    jp EnterDir16
+    jp BeginLoad16
+    jp Type16
+    jp Kind16
+    jp Filter16
+    jp Index16
 ReadScope
-    ld a,(PlayState)
-    cp PS_PLAYING
-    jr nz,.empty
-    ld a,(Format)
-    call IsAY
-    jr nz,.empty
-    ld a,(ScopeValid)
-    ld hl,ScopeSamples
-    ld bc,ScopeWidth*256+ScopeHeight
-    ret
-.empty
     xor a
     ret
 GSInfo
@@ -150,10 +151,13 @@ Query
     ld (Request+1),de
     ld (Request+3),bc
     ld a,(Format)
+    cp FMT_SNDH
+    jr z,.sndh
     call IsAY
     jp z,AYQuery
     ld a,(Caps)
     and CAP_PLAYER
+.unsupported
     ld a,ERR_DEVICE
     ret z
     ld a,(Format)
@@ -169,11 +173,19 @@ Query
     ret nz
 .send
     ld hl,Backend_Query
+.read
     call Backend_Call
     ld hl,ReplyLen
     ld b,(hl)
     ld hl,Reply
     ret
+.sndh
+    ld a,(Request)
+    cp Q_SNDH_STATUS
+    ld a,ERR_DEVICE
+    ret nz
+    ld hl,SndStatus
+    jr .read
 Position
     ld a,(PlayState)
     cp PS_LOADING
@@ -182,6 +194,8 @@ Position
     ld a,ERR_STATE
     ret c
     ld a,(Format)
+    cp FMT_SNDH
+    jr z,.unsupported
     call IsAY
     jp z,AYPosition
     ld a,(Caps)

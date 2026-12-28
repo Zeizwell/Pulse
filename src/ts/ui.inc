@@ -43,6 +43,10 @@ CLR_SB_TRACK    equ 27              ; скроллбар: дорожка
 CLR_SB_THUMB    equ 28              ; скроллбар: ползунок
 CLR_HOVER       equ 29              ; поле под мышью (надпись, значение, кнопка)
 ; 4 знака на месте служебных кодов. Обе страницы получают одинаковый шрифт.
+GLYPH_TONE equ #d4
+GLYPH_ENV equ GLYPH_TONE+1
+GLYPH_NOISE equ GLYPH_TONE+2
+GLYPH_FX equ GLYPH_NOISE+1
 GLYPH_PROGRESS equ #1c
 GLYPH_LEVEL equ #1d
 GLYPH_RAIL equ #1e

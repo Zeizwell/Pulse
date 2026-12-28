@@ -1,15 +1,20 @@
 ; Константы основной страницы. Размеры экрана и списков в deck.asm.
 
 ; view/main
-DMASTATUS equ #27af
-RowColor equ 90           ; исходный атрибут строки вне видимых колонок
+RowColor equ TextCols           ; исходный атрибут строки вне видимых колонок
 
 ; view/widgets
-TL_SCR_H equ #c0
+TL_SCR_H equ high TextBase
 
 ; Геометрия спрайтов в пикселях. Мышь работает в ячейках 4x8.
-LOGO_X equ 6
-LOGO_Y equ 1
+SpriteStride equ 256
+LogoHeight equ 24
+LogoWidth equ 128
+LogoRowBytes equ LogoWidth/2
+LogoWordX equ 22        ; first pixel of P in source
+LogoWordBytes equ LogoRowBytes-LogoWordX/2
+LogoPadLeft equ (LogoRowBytes-LogoWordBytes+1)/2
+LogoPadRight equ LogoRowBytes-LogoWordBytes-LogoPadLeft
 TR_X equ 80
 TR_Y equ 76
 TR_STEP equ 20
@@ -27,11 +32,6 @@ TR_H equ ((TR_Y & 7)+16+7)/8
     assert TR_X % 4 == 0 && TR_STEP % 4 == 0
     assert TR_X+TR_STEP*(TR_COUNT-1)+16 <= 256
 PauseGlyph equ #de
-PeakHold equ 10
-BandInputSize equ 60+44
-ClockThreshold equ 100*60*50
+BandInputSize equ WaveColumns+4
 ; В обычной сборке сразу открываем плеер. Диагностика только для отладки.
 DebugInit equ 0
-
-WaveSlot equ TR_COUNT+6
-WavePitch equ 32

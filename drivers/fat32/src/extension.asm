@@ -209,7 +209,7 @@ APPEND_BYTES:
 .length_ok:
         LD A,H:CP high FAT32_ZERO_SCRATCH:JP C,.bad_buffer
         CP high FAT32_LOW_CODE:JR C,.scratch_buffer
-        CP #80:JP C,.bad_buffer
+        CP high FAT32_DATA_BASE:JP C,.bad_buffer
         PUSH HL
         ADD HL,BC
         JR NC,.buffer_end_ok
@@ -1011,11 +1011,11 @@ VALIDATE_NAME:
 ; Имя — копия в NXTBU (зовёт только ENTREZ): ENTREZ копирует 256 байт, и за
 ; концом имени лежал хвост буфера вызывающего — остатки прежнего имени.
 ; Основа короткого имени (LONG) читает 8 знаков подряд и брала их. Хвост до
-; конца страницы NXTBU (#0000-#00FF) — нули.
+; конца страницы NXTBU (первые 256 байт) — нули.
         EX DE,HL
 .zero:
         INC HL
-        LD A,H:OR A
+        LD A,H:XOR high @WDOS.NXTBU
         JR NZ,.zeroed
         LD (HL),A
         JR .zero
@@ -2028,7 +2028,7 @@ DIR_PREVIOUS_DIRTY     EQU @WDOS.EXT_DIR_PREVIOUS_DIRTY
 DIR_OLDER_DIRTY        EQU @WDOS.EXT_DIR_OLDER_DIRTY
 DIR_EXPECTED_SEQUENCE  EQU @WDOS.EXT_DIR_EXPECTED_SEQUENCE
 DIR_LFN_CHECKSUM       EQU @WDOS.EXT_DIR_LFN_CHECKSUM
-DIR_OLDER_BUFFER       EQU #2000
+DIR_OLDER_BUFFER       EQU FAT32_ZERO_SCRATCH
 
 RUNTIME_END:
         ASSERT RUNTIME_END <= #10000, расширение вышло за пределы физической страницы

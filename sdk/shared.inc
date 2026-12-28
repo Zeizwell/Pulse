@@ -24,6 +24,9 @@ Top equ SHARED+24
 MasterPct equ SHARED+25
 Source equ SHARED+26
 DirCount equ SHARED+27
+; Маска звучащих FX Trinity/SNDH. Биты 0..5 соответствуют A..C2.
+; Плагин публикует при выводе тика, при остановке сбрасывает.
+AyFxActive equ SHARED+28
 Title equ SHARED+32 ; 63 байта
 AyData equ SHARED+96
 AyChips equ AyData
@@ -51,6 +54,27 @@ GS_Total    equ SHARED+230 ; #20 общая доступная память
 GS_Free     equ SHARED+233 ; #21 свободно на момент опроса, возможно 0
 GS_MemEnd   equ SHARED+236
 ProfileEnabled equ SHARED+236 ; 0 — нет записи в BORDER, 1 — разметка кадра
+; On ERR_FORMAT: identify where loading stopped, without loosening CHECK.
+LoadStage equ SHARED+237
+LoadProbe equ SHARED+238 ; length BE, first four bytes, bytes 100..104
+LoadExt equ 1
+LoadPTSize equ 2
+LoadTSTag equ 3
+LoadHeader equ 4
+LoadOrders equ 5
+LoadTable equ 6
+LoadPointers equ 7
+LoadInit equ 8
+LoadFTC equ 9
+LoadSTC equ 10
+LoadASC equ 11
+LoadSTP equ 12
+LoadSQT equ 13
+DiskStage equ SHARED+249 ; local SD only: 1 init, 2 mount, 3 directory, 4 find, 5 read
+DiskCode equ SHARED+250 ; raw A from last FAT32 call
+    assert LoadProbe+11 <= DiskStage
+AYReadback equ SHARED+251 ; R0: FF 55/AA, FE AA/55, FF again (AA if independent)
+    assert AYReadback+5 <= SHARED+256
 AyEvents equ SHARED+256
 AyEventSize equ 64
 EventTick equ 0
@@ -58,13 +82,17 @@ EventCount equ 4 ; bit 7 = overflow
 EventNote equ 5 ; #ff if no note
 EventCodes equ 6 ; up to 19 codes
 EventOffsets equ 25 ; 19 LE16 offsets from AyModule
-SharedEnd equ AyEvents+6*AyEventSize
-; Резидентный буфер осциллограмм, не входит в снимок событий плагина.
-ScopeWidth equ 32
-ScopeHeight equ 24
+GS_RomText equ AyEvents+6*AyEventSize ; ASCIIZ 1.05a, empty if unknown. Independent of Trinity GS_Ver.
+SharedEnd equ GS_RomText+6
+; Номера раскладок API Pulse_Fonts. Ноль отключает растровые подмены.
+FontTracker3 equ 1
+FontTracker6 equ 2
+FontScope3 equ 3
+FontScope6 equ 4
+FontFirst equ #80
 ScopeValid equ SHARED+#5ff
-ScopeSamples equ ScopeValid+1
-ScopeEnd equ ScopeSamples+ScopeWidth*6
+ScopeEnd equ ScopeValid+1
+AyAuthor equ ScopeValid-33 ; 32 символа автора + нуль, вне снимков строк
 VIEW_INIT equ #4000
 VIEW_TICK equ #4003
 VIEW_LEAVE equ #4006

@@ -2,10 +2,11 @@
 ; Используется тот же интерфейс, что в WC; зависимости от страниц WC нет.
 ; Все ожидания ограничены. Код работает при сохранённых приложением банках.
         DEVICE ZXSPECTRUM128
-        ORG #3900
+        INCLUDE "layout.inc"
+        ORG FAT32_PORT_TABLE
 PORT_TABLE:
         DW SD_INIT,SD_READ,SD_WRITE,SD_SYNC
-; #3908: 1 — проверять CRC16 прочитанных секторов (по умолчанию), 0 — нет
+; FAT32_PORT_TABLE+8: 1 — проверять CRC16 прочитанных секторов (по умолчанию), 0 — нет
 ; (сверка — около 40 тысяч тактов на сектор; для приложений, которым скорость
 ; важнее).
 SD_CRC_CHECK:
@@ -36,7 +37,9 @@ SD_INIT:
         DEC DE
         LD A,D:OR E
         JR NZ,.clock
-        LD HL,256
+        ; Limit only the initial CMD0 handshake on a missing device.
+        ; A stuck-low input can already take 65536 polls per attempt.
+        LD HL,4
         LD (SD_RETRIES),HL
 .idle:
         LD A,0,DE,0,HL,0
@@ -389,5 +392,5 @@ CRC_C = ((CRC_C << 1) & #FFFF) ^ (((CRC_C >> 15) & 1) * #1021)
 CRC_I = CRC_I + 1
         EDUP
 PORT_END:
-        ASSERT PORT_END <= #3E00             ; далее отдельный кэш данных FILEX
+        ASSERT PORT_END <= FAT32_DATA_CACHE             ; далее отдельный кэш данных FILEX
         SAVEBIN "build/port_sdzc.bin",PORT_TABLE,PORT_END-PORT_TABLE

@@ -1153,7 +1153,7 @@ FAT_REQUIRE_OPEN:
         JP @FAT_ERROR
 ; LOAD256 (видеораскладка): каждый сектор — две строки по 256 байт с шагом 512,
 ; то есть 1024 байта адресов; последняя строка кончается за 256 байт до конца
-; размаха. Буфер — от #8000, размах не дальше #10000 (отсюда B ≤ 32). Прежде
+; размаха. Буфер — от #C000, размах не дальше #10000 (отсюда B ≤ 16). Прежде
 ; проверялся линейный размер B×512, и данные заходили за #FFFF — в рабочую
 ; страницу, на код драйвера.
 FAT_VIDEO_CHECK:
@@ -1161,7 +1161,7 @@ FAT_VIDEO_CHECK:
         RET C
         LD A,B:OR A:JP Z,@FAT_BAD_ARGUMENT
         CP 33:JP NC,@FAT_BAD_BUFFER
-        LD A,H:CP #80:JP C,@FAT_BAD_BUFFER
+        LD A,H:CP high FAT32_DATA_BASE:JP C,@FAT_BAD_BUFFER
         PUSH HL
         LD A,B:ADD A,A:ADD A,A:DEC A
         LD D,A:LD E,0                           ; 1024×B − 256

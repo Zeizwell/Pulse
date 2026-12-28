@@ -141,7 +141,9 @@ NXFL    LD A,H:CP high NXTBE:JR NC,NXMR
         AND #10
         XOR #10:LD (DE),A:INC DE
 
-NXTE2   OR A:LD C,32:SBC HL,BC:JP C,SNM
+; A borrow used to detect a predecessor outside the buffer at address 0.
+; NXTBU is now in window 2. Preserve AF' (checksum) and use bit 7 instead.
+NXTE2   OR A:LD C,32:SBC HL,BC:BIT 7,H:JP Z,SNM
         LD A,(HL):CP #0F:JP NZ,SNM
         EXA
 
@@ -172,7 +174,7 @@ LNPARS  LD A,(HL)
         LD A,C:CP #40:JR NC,NXLEXI
 
         OR A:LD C,64-1:SBC HL,BC
-        LD C,A:JR C,SNM3
+        LD C,A:BIT 7,H:JR Z,SNM3
         JR LNPARS
 
 NXLEXI  XOR A:LD (DE),A:INC DE

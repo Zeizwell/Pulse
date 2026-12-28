@@ -12,20 +12,11 @@ SetDeck
     xor a
     ret
 
-DrawTabs
-    ld de,TrackerTabAt
+; Клик по паттерну или волнам. Горячие клавиши T и S выбирают вид явно.
+ToggleDeck
     ld a,(DeckMode)
-    cp 1
-    ld hl,TrackerText
-    call TabText
-    ld a,(DeckMode)
-    or a
-    ld hl,ScopeText
-TabText
-    ld c,AttrTab
-    jp nz,PutStr
-    ld c,AttrActive
-    jp PutStr
+    xor 1
+    jr SetDeck
 
 ; Координаты волн RP рисует DrawScopes. Здесь только названия
 ; каналов и доступные уровни из SDK. Шрифт и регистры чипа не трогаем.
@@ -57,105 +48,125 @@ DrawDeck
     ld (DeckSerial+1),a
     ld hl,MeterCache
     ld de,MeterCache+1
-    ld bc,5
+    ld bc,11
     ld (hl),#ff
     ldir
     call SpectrumClear
-    ld hl,DeckRect
+    ld hl,HeaderRect
     call Pulse_Rect
     xor a
     ld c,a
     call Pulse_Fill
+    ld hl,DeckRect
+    call Pulse_Rect
+    xor a
+    ld c,AttrWave
+    call Pulse_Fill
     ld a,(PlayState)
     cp PS_PLAYING
-    ret c
+    jr c,.empty
     cp PS_LOADING
-    ret z
+    jr z,.empty
     ld a,(Format)
     cp FMT_MOD
     jr c,.ay
     cp FMT_PT2
-    ret c
+    jr c,.empty
 .ay
     ; Ширина колонок задаётся модулем, в том числе для обычного PT3 на TS.
     call Pulse_Track
     or a
-    ret nz
+    jr nz,.empty
     ld de,T_CHANNELS
     add hl,de
     ld a,(hl)
     cp 6
     jr z,.channels
     cp 3
-    ret nz
+    jr z,.channels
+.empty
+    xor a
+    jp ScopeEdges
 .channels
     ld (DeckChannels),a
+    call ScopeMode
+    call ScopeEdges
+    call ChannelSurface
+    call ChannelNames
     ld a,(DeckMode)
     or a
-    ld de,DeckAt
+    ret z
+    jp TrackerInit
+
+; Заголовок заполняется только при смене раскладки. В двойном Scope
+; слева остаётся имя, справа от него стоят флаги микшера.
+ChannelSurface
+    ld hl,TextBase+TrackerHeaderY*TextStride+TextAttr+PatternX
+    ld a,(DeckMode)
+    or a
+    jr nz,.fill
+    ld hl,TextBase+(ScopeSingleY-1)*TextStride+TextAttr+PatternX
+    ld a,(DeckChannels)
+    cp 6
+    jr nz,.fill
+    ld h,high (TextBase+DeckY*TextStride)
+    call .fill
+    ld hl,TextBase+ScopeSecondY*TextStride+TextAttr+PatternX
+.fill
+    ld b,PatternWidth
+    ld a,InkChannelName
+.loop
+    ld (hl),a
+    inc l
+    djnz .loop
+    ret
+
+ChannelNames
+    ld a,(DeckMode)
+    or a
     jr z,.scope
-    call TrackerInit
-    ld de,ChannelAt
     ld a,(DeckChannels)
     cp 6
-    ld b,6
-    ld l,ChannelStep
-    jr z,.draw
+    ld de,TextBase+TrackerHeaderY*TextStride+TrackerWaveX+WideNamePad
+    ld c,WideStep
+    jr nz,.first
+    ld e,NarrowNameX
+    ld c,ChannelStep
+    call .first
+    jr .second
 .scope
-    ld b,3
-    ld l,WideStep
-.draw
-    ld a,'1'
-    call ChannelHeaders
-    ld a,(DeckMode)
-    or a
-    ret nz
+    ld c,WideStep
     ld a,(DeckChannels)
     cp 6
-    ret nz
-    ld de,ScopeSecondAt
+    ld de,TextBase+(ScopeSingleY-1)*TextStride+ScopeWaveX+WideNamePad
+    jr nz,.first
+    ld de,TextBase+DeckY*TextStride+ScopeWaveX+WideNamePad
+    call .first
+    ld de,TextBase+ScopeSecondY*TextStride+ScopeWaveX+WideNamePad
+.second
+    ld h,'2'
+    jr .write
+.first
+    ld h,' '
+.write
+    ld l,'A'
     ld b,3
-    ld l,WideStep
-    ld a,'2'
-ChannelHeaders
-    ld h,a
-    ld a,'A'
 .next
-    ; H — чип, L — ширина ячейки (10/20), B временно хранит букву.
-    push bc
-    push de
-    ld c,AttrChannel
-    push af
-    ld b,l
-    call Spaces
-    pop af
-    pop de
-    ld b,a
-    push de
-    push hl
-    ld hl,ChannelPrefix
-    call PutStr
-    pop hl
+    ld a,l
+    ld (de),a
+    inc e
     ld a,h
-    call PutCh
-    push hl
-    ld hl,ChannelSuffix
-    call PutStr
-    pop hl
-    ld a,b
-    call PutCh
-    pop de
+    ld (de),a
+    set 7,e
+    ld a,InkChannelName
+    ld (de),a
+    dec e
+    ld (de),a
+    res 7,e
     ld a,e
-    add a,l
+    add a,c
     ld e,a
-    ld a,b
-    pop bc
-    inc a
-    cp 'D'
-    jr nz,.more
-    inc h
-    ld a,'A'
-.more
+    inc l
     djnz .next
     ret
 
@@ -177,16 +188,11 @@ TrackerInit
     ld (hl),' '
     ld bc,PatternWidth-1
     ldir
-    ; Выделяем только номер строки. Цвета нот и команд остаются общими.
-    ld hl,CurrentAt+TextAttr
-    ld (hl),InkCurrentNumber
-    inc l
-    ld (hl),InkCurrentNumber
     ret
 
 ; Источник и приёмник — скрытая страница. TS DMA копирует от младших
 ; адресов к старшим, поэтому при сдвиге вверх будущие строки не затёрты.
-; 32 слова × 7 строк, шаг 256. Атрибуты и каталог вне области переноса.
+; 32 слова × 9 строк, шаг 256. Атрибуты и каталог вне области переноса.
 TrackerShift
     db #1a,0,#1b,PatternY+1,#1c,0
     db #1d,0,#1e,PatternY,#1f,0

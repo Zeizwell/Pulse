@@ -28,6 +28,12 @@ Start:
     jr nz, .ll3
     inc h
     djnz .ll3
+    ; S0 / T0 / S1 / T1 / S2. Two inactive LEAP descriptors put
+    ; the cursor alone in S2. Slot order by itself cannot override T1.
+    ld a,#40
+    ld (FM_SFILE+(MOUSE_SFILE_SLOT-2)*6+1),a
+    ld (FM_SFILE+(MOUSE_SFILE_SLOT-1)*6+1),a
+    xor a
     pop bc
     out (c),a
 ;-----------------------------------------------

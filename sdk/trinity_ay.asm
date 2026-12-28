@@ -86,6 +86,29 @@ ATARI_ST_LATE   equ 16              ; EN: 4 - frames late (the chip waited)  RU:
 ATARI_ST_LOST   equ 20              ; EN: 4 - writes that did not fit        RU: 4 - записей не влезло
 ATARI_ST_SIZE   equ 32
 
+; RP-AY scope API / Осциллограммы. Только EQU, память не выделяется.
+AYFX_SCOPE_VER      equ 1
+AYFX_SCOPE_CFG_N    equ 6
+AYFX_SCOPE_INFO_N   equ 2
+AYFX_SCOPE_MAX      equ 512
+AYFX_SCOPE_OK       equ 0
+AYFX_SCOPE_WAIT     equ 1
+AYFX_SCOPE_ERROR    equ #ff
+AYFX_P_SCOPE_CONFIG equ #c8
+AYFX_P_SCOPE_FRAME  equ #c9
+
+    ifdef AYFX_USE_SCOPE
+AYFX_SCOPE_MIN_INFO equ 3       ; INFO допускает запрос. Поддержку подтверждает FontAck.
+AYFX_P_FONT_CONFIG equ #ca
+AYFX_P_FONT_FRAME equ #cb
+AYFX_FONT_1BPP equ 1
+AYFX_FONT_CHAR8 equ 1
+AYFX_FONT_CFG_N equ 11
+AYFX_FONT_MAX equ 5760
+AYFX_FONT_MASK_OFS equ 6        ; Смещение маски AY в конфигурации CHAR8
+AYFX_FONT_GROUP    equ 16       ; Байт на группу чтения FontBlock
+    endif
+
 ;-------- EN: Open the card: key "TRIN" into #C0 (stream parser restarts)
 ;         RU: Открыть карту: ключ "TRIN" в #C0 (разбор потока - с начала)
 Ayfx_Key
@@ -170,6 +193,8 @@ Ayfx_Detect
         pop de
         pop hl
         ret
+
+; Константа для сравнения INFO. Только чтение.
 Ayfx_Sign       db "TRIN"
 
 ;-------- EN: Read the INFO answer into HL (after Ayfx_InfoSend, Ayfx_SvcState = AYFX_SVC_REPLY): AYFX_INFO_N bytes -
@@ -289,22 +314,13 @@ Ayfx_Send
 
 ; --- Осциллограммы RP-AY / RP-AY scopes v1. DEFINE AYFX_USE_SCOPE before include.
 ; Исключение из общего правила выше: выбор чипа и C выполняет сам SDK.
-; All calls select the endpoint internally. A = endpoint 0 (#FF) or 1 (#FE).
-; Вход каждого вызова A = адрес карты 0 (#FF) или 1 (#FE). Других
+; All calls except FontBlock select the endpoint internally. A = endpoint 0 (#FF) or 1 (#FE).
+; Кроме FontBlock, вход A = адрес карты 0 (#FF) или 1 (#FE). Других
 ; предусловий по регистрам нет. Все регистры и флаги, кроме явно указанных
 ; выходов, считаются испорченными. Один запрос на карту до чтения ответа.
-; Исключить доступ IM1 к AY на время каждого вызова. Между вызовами обычные
-; записи R0..R13 разрешены. Не посылать другие пакеты до ответа.
-AYFX_SCOPE_VER      equ 1
-AYFX_SCOPE_CFG_N    equ 6
-AYFX_SCOPE_INFO_N   equ 2
-AYFX_SCOPE_MAX      equ 512
-AYFX_SCOPE_OK       equ 0
-AYFX_SCOPE_WAIT     equ 1
-AYFX_SCOPE_ERROR    equ #ff
-AYFX_P_SCOPE_CONFIG equ #c8
-AYFX_P_SCOPE_FRAME  equ #c9
-
+; Исключить доступ IM1 к AY на время каждого вызова. Между вызовами разрешены
+; записи R0..R13, кроме интервала от FontBegin(OK) до последнего FontBlock.
+; Не посылать другие пакеты до ответа.
     ifdef AYFX_USE_SCOPE
 ; HL -> ширина 1..96, высота 3..255, min/max полуволны 1..ширина,
 ; отступ слева LE16 в пикселях. Выходов нет. Ответ через ScopeRead,
@@ -422,6 +438,115 @@ Ayfx_ScopeRead
         ret
 .err    ld a,AYFX_SCOPE_ERROR
         ret
+; RP-AY v69. Все регистры считать испорченными, кроме явных выходов.
+; Одна конфигурация на карту. Между Begin(OK) и последним Block нельзя
+; обращаться к AY. Строчный IM1 может менять VPAGE, сохраняя регистры.
+; A=адрес карты, HL -> 11 байт. Формат 1 bpp, упаковка CHAR8 (MSB слева),
+; ширина 1..20 и высота 2..12 (чётная) в знакоместах на канал,
+; каналов в ряду и всего (3 или 6), маска физических AY, min/max
+; полуволны в пикселях, сдвиг LE16. В ряду до 60 знаков.
+; Без выходов. Ответ забрать FontAck до первого запроса кадра.
+Ayfx_FontConfig
+        push hl
+        call Ayfx_ScopeSelect
+        call Ayfx_Key
+        call Ayfx_Stream
+        ld a,AYFX_P_FONT_CONFIG
+        out (c),a
+        ld a,AYFX_FONT_CFG_N
+        out (c),a
+        xor a
+        out (c),a
+        pop hl
+        ld d,AYFX_FONT_CFG_N
+.loop   ld a,(hl)
+        out (c),a
+        inc hl
+        dec d
+        jr nz,.loop
+        jp Ayfx_CloseMark
+
+
+; A=адрес. Выход A=OK/WAIT/ERROR, E=маска доступных чипов только при OK.
+Ayfx_FontAck
+        ld de,AYFX_SCOPE_INFO_N
+        call Ayfx_FontBegin
+        or a
+        ret nz
+        ld bc,AYFX_PORT_REG
+        in a,(c)
+        in e,(c)
+        cp AYFX_SCOPE_VER
+        ld a,AYFX_SCOPE_ERROR
+        ret nz
+        xor a
+        ret
+
+; A=адрес. Запросить весь кадр, без выходов.
+Ayfx_FontRequest
+        call Ayfx_ScopeSelect
+        call Ayfx_Key
+        call Ayfx_Stream
+        ld a,AYFX_P_FONT_FRAME
+        out (c),a
+        xor a
+        out (c),a
+        out (c),a
+        jp Ayfx_CloseMark
+
+; A=адрес, DE=ширина * высота * число каналов * 8 байт.
+; A=OK/WAIT/ERROR. При WAIT повторить Begin позже, при OK принять
+; все блоки через FontBlock. Однобайтный отказ старой карты вычитывается.
+Ayfx_FontBegin
+        push de
+        push af
+        call Ayfx_ScopeSelect
+        call Ayfx_SvcState
+        cp AYFX_SVC_REPLY
+        jr z,.ready
+        cp AYFX_SVC_BUSY
+        ld a,AYFX_SCOPE_WAIT
+        jr z,.pop
+        ld a,AYFX_SCOPE_ERROR
+.pop    pop bc
+        pop de
+        ret
+.ready  pop af
+        call Ayfx_ScopeSelect
+        pop de
+        ld a,AYFX_STREAM
+        out (c),a
+        in l,(c)
+        in h,(c)
+        or a
+        sbc hl,de
+        jr z,.ok
+        add hl,de
+        dec hl
+        ld a,h
+        or l
+        jr nz,.bad
+        in a,(c)
+.bad    ld a,AYFX_SCOPE_ERROR
+        ret
+.ok     xor a
+        ret
+
+; HL=назначение, D=число групп по 16 байт (1..255).
+; Каждые две строки знаков образуют блок ширина * каналов в ряду * 16.
+; Порядок сверху вниз, внутри блока по каналам, верхний ряд, нижний ряд.
+; Выходов нет. INI читает #FFFD, затем INC B возвращает старший байт порта.
+; Другие обращения к AY между блоками запрещены. Выбор #C1 уже сделан.
+Ayfx_FontBlock
+        ld bc,AYFX_PORT_REG
+.read   dup AYFX_FONT_GROUP
+        ini
+        inc b
+        edup
+        dec d
+        jp nz,.read
+        ret
+
 Ayfx_ScopeSelect
         cpl
         ld bc,AYFX_PORT_REG

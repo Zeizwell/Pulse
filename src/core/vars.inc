@@ -3,6 +3,7 @@
 ; core/main
 PendingPage db 0
 BorderColor db ProfIdle
+    align 2
 Reply ds 64
 Request ds 5
 Cur_Blink db 1
@@ -24,7 +25,7 @@ PT3Ready db 0
 PT3EndPending db 0
 PT3Late dw 0
     align 64
-PT3EventsNext ds 6*AyEventSize
+AYEventsNext ds 6*AyEventSize
 RowFront ds RowSize
 PT3CanInterrupt db 0
 PT3Regs ds 30,0
@@ -55,10 +56,17 @@ ScanSeen ds 256
 ImagePage db 0
 ImageStart dw 0
 ImageSize dw 0
-Sectors db 0
+Sectors dw 0
 
 ; core/files
-EntryBuf ds 64,0
+DirIO db 0
+EntryBuf ds 257,0
+DirTotal dw 0
+DirNamePage db 0
+DirNamePtr dw 0
+DirNameLen dw 0
+DirKind db 0
+DirTarget dw 0
 NewFormat db 0
 ReadPage db 0
 PagesLeft dw 0
@@ -73,3 +81,18 @@ IDs ds DirMax*2
 PollFrame db 0
 PollBudget db 0
 AsyncLoad db 0
+
+; Очередь подмен шрифта в резиденте, доступна при любой карте окон.
+RasterActive db 0
+RasterCursor dw 0
+RasterFront dw 0
+RasterPending dw 0
+ScopeBase db 0
+ScopeWanted db 0
+
+ThemeCount db 1
+ThemeCurrent db 0
+ThemePending db 0
+ThemeNames db "Default",0
+    ds ThemeNameSize*ThemeMax-8,0
+ThemePart ds DiskNameSize,0
