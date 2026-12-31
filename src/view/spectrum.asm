@@ -151,7 +151,10 @@ SpectrumPeriod
 BandHoldTicks equ 10
 BandDropTicks equ 2
 SpectrumDraw
+    ld a,BandX+BandCount
     ld de,BandStart+3*TextStride
+SpectrumWidth
+    ld (.end+1),a
     assert BandCount % 6 == 0
 .group
     dup 6
@@ -224,6 +227,7 @@ SpectrumDraw
     inc h
     ld h,(hl)
     ld l,a
+    push de
     dup 3
     ld a,(hl)
     ld (de),a
@@ -232,11 +236,12 @@ SpectrumDraw
     edup
     ld a,(hl)
     ld (de),a
-    ld d,high (BandStart+3*TextStride)
+    pop de
 9
     inc e
     edup
     ld a,e
+.end
     cp BandX+BandCount
     jp c,.group
     ret
@@ -245,7 +250,7 @@ SpectrumClear
     xor a
     ld hl,BandInput
     ld de,BandInput+1
-    ld bc,BandDelay+BandX+BandCount-BandInput-1
+    ld bc,BandDelay+BandInputSize-BandInput-1
     ld (hl),a
     ldir
     ld a,#ff

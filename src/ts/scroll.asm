@@ -3,7 +3,7 @@
 ; ▲ сверху, ▼ снизу, дорожка ▒ (CLR_SB_TRACK), ползунок ▓ (CLR_SB_THUMB) - длина = доля видимой части
 ; =========================================================================
 SB_TRACK        equ GLYPH_RAIL             ; ▒ дорожка
-SB_THUMB        equ GLYPH_THUMB             ; ▓ ползунок
+SB_THUMB        equ 32
 Vsb_Col         db 0                ; колонка
 Vsb_Top         db 0                ; первая строка экрана (с TL_SCR_H)
 Vsb_H           db 0                ; высота со стрелками (не меньше 3)
@@ -63,7 +63,7 @@ Vsb_Paint
         ld a,(THEME_ATTR+CLR_SB_THUMB)
         ld c,a
         ld a,GLYPH_SCR_UP
-        call PutCh
+        call Vsb_Pair
         ld b,0                      ; дорожка: клетка B
 .t      ld a,b
         ld hl,Vsb_T
@@ -86,7 +86,7 @@ Vsb_Paint
 .tr     ld a,(THEME_ATTR+CLR_SB_TRACK)
         ld c,a
         ld a,SB_TRACK
-.put    call PutCh
+.put    call Vsb_Pair
         inc b
         jr .t
 .dn     inc d                       ; ▼
@@ -95,7 +95,14 @@ Vsb_Paint
         ld a,(THEME_ATTR+CLR_SB_THUMB)
         ld c,a
         ld a,GLYPH_SCR_DOWN
-        jp PutCh
+Vsb_Pair
+        push af
+        call PutCh
+        pop af
+        cp SB_THUMB
+        jr z,.right
+        inc a
+.right  jp PutCh
 Vsb_T           db 0                ; длина дорожки
 
 ;-------- HL = A * E

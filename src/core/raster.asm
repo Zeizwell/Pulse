@@ -47,6 +47,22 @@ RasterArm
     ld (RasterActive),a
     ret
 
+; PUSH под DI должен завершиться до первой растровой подмены шрифта.
+; В начале кадра известны скрытая страница и раскладка прошлого кадра.
+ScopePrepared db 0
+ScopePrepare
+    xor a
+    ld (ScopePrepared),a
+    ld a,(AY_FX_Mask)
+    or a
+    ret nz
+    ld a,(ScopeValid)
+    or a
+    ret z
+    call ScopePump
+    ld (ScopePrepared),a
+    ret
+
 ; A=раскладка 1..4 или 0 (обычный текст). Возвращает A=раскладка
 ; при полном ответе, иначе 0. Базовая текстовая страница не изменяется.
 ScopePump
@@ -59,16 +75,13 @@ ScopePump
     or a
     ret z
     cp FontScope6+1
-    jr nc,.off
+    jp nc,.off
     ld a,(PlayState)
     cp PS_PLAYING
-    jr nz,.off
+    jp nz,.off
     ld a,(Format)
     call IsAY
-    jr nz,.off
-    ld a,(AY_FX_Mask)
-    or a
-    ret z
+    jp nz,.off
     ld a,(BackPage)
     cp PAGE_TEXT
     ld a,PAGE_WAVE_A
@@ -76,18 +89,48 @@ ScopePump
     ld a,PAGE_WAVE_B
 .base
     ld (ScopeBase),a
+    ld a,(AY_FX_Mask)
+    or a
+    jr nz,.rp
+    ld a,(ScopePrepared)
+    ld hl,ScopeWanted
+    cp (hl)
+    jr z,.prepared
+    SETPAGE1 PAGE_PLAYER
+    call LocalScope
+    RESTPAGE1
+.prepared
+    ld a,(ScopeWanted)
+    ld (ScopeValid),a
+    jr .plan
+.rp
     SETPAGE1 PAGE_PLAYER
     call Backend_Scope
     RESTPAGE1
     ld a,(ScopeValid)
     or a
     ret z
+.plan
     ld hl,RasterA
     ld a,(BackPage)
     cp PAGE_TEXT
     jr z,.side
     ld hl,RasterB
 .side
+    ld a,(AY_FX_Mask)
+    or a
+    jr nz,.rpPlan
+    ld a,(ScopeValid)
+    cp FontScope3
+    jr c,.ready
+    ld de,Local3-RasterA
+    add hl,de
+    cp FontScope6
+    jr nz,.ready
+    ld de,Local6-Local3
+    add hl,de
+    jr .ready
+.rpPlan
     ld a,(ScopeValid)
     cp FontScope3
     jr c,.ready
@@ -131,10 +174,22 @@ ScopePump
     db normal
     dw 0
     db 0
+    FontRows base,LocalSingleY,TrackerBands,0
+    db normal
+    dw 0
+    db 0
+    FontRows base,LocalUpperY,TrackerBands,0
+    db normal
+    FontRows base,LocalLowerY,TrackerBands,TrackerBands
+    db normal
+    dw 0
+    db 0
     endm
 RasterA
     FontPlan PAGE_WAVE_A,PAGE_TEXT
 Raster3 equ RasterA+2+3*(TrackerBands+1)+1
 Raster6 equ Raster3+2+3*(ScopeBands+1)+1
+Local3 equ Raster6+2+3*(ScopeBands+2)+1
+Local6 equ Local3+2+3*(TrackerBands+1)+1
 RasterB
     FontPlan PAGE_WAVE_B,PAGE_TEXT_B

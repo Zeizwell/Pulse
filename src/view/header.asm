@@ -3,6 +3,8 @@ DrawHeader
     call CardHeader
     SETPAGE2 PAGE_VIEW_LUT
     call DrawTrackInfo
+    ld hl,HeaderTiles
+    call set_ports
     RESTPAGE2
 .status
     ld de,StateAt
@@ -19,56 +21,16 @@ DrawHeader
     ld a,PauseGlyph
     call PutCh
 .ready
-    ld de,ErrorAt-2
+    ld de,TrackLine+PanelH*TextStride
     ld b,PanelW
     ld c,InsetPaper
-    call Spaces
-    ld a,(Error)
+    ld a,(HeaderTiles+1)
     or a
-    jr z,.path
-    cp ERR_DISK
-    jr nz,.format
-    ld a,(Source)
-    cp 2
-    jr nc,.generic
-    ld a,(DiskStage)
-    dec a
-    cp 5
-    jr nc,.generic
-    add a,a
-    ld e,a
-    ld d,0
-    ld hl,DiskMessages
-    add hl,de
-    call IndirectHL
-    ld de,ErrorAt
-    ld c,InkError
-    call PutStr
-    SETPAGE2 PAGE_VIEW_LUT
-    ld a,(DiskCode)
-    call HexPair
-    RESTPAGE2
-    jr .path
-.generic
-    ld a,ERR_DISK
-    jr .message
-.format
-    cp ERR_FORMAT
-    jr nz,.message
-    SETPAGE2 PAGE_VIEW_LUT
-    call FormatMessage
-    RESTPAGE2
-    jr .path
-.message
-    add a,a
-    ld e,a
-    ld d,0
-    ld hl,Messages
-    add hl,de
-    call IndirectHL
-    ld de,ErrorAt
-    ld c,InkError
-    call PutStr
+    jr z,.messagePaper
+    ld c,AttrPanel
+.messagePaper
+    call Spaces
+
 .path
     call DrawPath
 

@@ -83,6 +83,12 @@ ClearCell
 CheckEnd
     ; PT2 сообщает конец даже без снимка строки PT3.
     ld a,(Format)
+    cp FMT_MOD
+    jr z,.read
+    cp FMT_XM
+    jr z,.read
+    cp FMT_S3M
+    jr z,.read
     cp FMT_PT2
     jr z,.read
     call RowSupported

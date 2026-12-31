@@ -15,6 +15,7 @@ Tr_Init
     inc d
     dec a
     jr nz,.logo
+    SETPAGE2 PAGE_VIEW_LUT
     ld hl,Tr_Frames
     ld de,ViewWindow3+TR_TILE*4
     ld a,TR_COUNT*2
@@ -37,6 +38,7 @@ Tr_Init
     pop af
     dec a
     jr nz,.frame
+    RESTPAGE2
     call BuildScopeEdges
     RESTPAGE3
     ld a,1
@@ -55,6 +57,16 @@ Tr_Update
     push bc
     call Bn_State
     pop bc
+    ld d,a
+    ld a,b
+    cp 1                    ; Shuffle is the final transport field
+    jr nz,.play
+    ld a,(Shuffle)
+    or a
+    jr nz,.active
+    jr .normal
+.play
+    ld a,d
     cp 2
     jr z,.active
     ld a,(PlayState)

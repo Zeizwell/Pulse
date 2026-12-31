@@ -59,11 +59,18 @@ StoreEntry
     sbc hl,de
     ld (DirNameLen),hl
     ld de,(DirNamePtr)
+    ld a,d
+    or a
+    jr z,.advance              ; #0000 after filling the page exactly
     add hl,de
     jr nc,.fits
+    ld a,h
+    or l
+    jr z,.fits                 ; terminator at #ffff
+.advance
     ld a,(DirNamePage)
     inc a
-    cp PAGE_END
+    cp PAGE_DIR_END
     ccf
     ret c
     ld (DirNamePage),a
@@ -254,6 +261,23 @@ Filter16
     ld a,(FilterKind)
     or a
     jr z,.file
+    cp FILTER_ALL
+    jr c,.exact
+    ld a,b
+    or a
+    jr z,.skip
+    cp FMT_LAST+1
+    jr nc,.skip
+    sub FMT_MOD
+    cp FMT_S3M-FMT_MOD+1
+    ld b,FILTER_DIGI
+    jr c,.group
+    ld b,FILTER_PSG
+.group
+    ld a,(FilterKind)
+    cp FILTER_ALL
+    jr z,.file
+.exact
     cp b
     jr nz,.skip
 .file

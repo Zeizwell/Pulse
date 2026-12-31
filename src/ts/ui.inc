@@ -33,8 +33,8 @@ EV_OUTSIDE      equ 13              ; левая нажата мимо поля 
 GLYPH_BTN_PLUS  equ #02             ; [+] раскрыть         (#02-#03, нажатая #12-#13)
 GLYPH_BTN_MINUS equ #04             ; [-] свернуть         (#04-#05, нажатая #14-#15)
 BTN_PRESSED     equ #10             ; код нажатой кнопки = код + BTN_PRESSED
-GLYPH_SCR_UP    equ #1A             ; ▲ скролл вверх (пользователь нарисовал 2026-10-18, был →)
-GLYPH_SCR_DOWN  equ #1B             ; ▼ скролл вниз (был ←)
+GLYPH_SCR_UP    equ #18             ; ▲ скролл вверх (пользователь нарисовал 2026-10-18, был →)
+GLYPH_SCR_DOWN  equ #1A             ; ▼ скролл вниз (был ←)
 THEME_ATTR      equ SYS_VARS+#80    ; 128 ролей по байту
 THEME_ROLES_MAX equ 128
 CLR_CURSOR      equ 10              ; курсор
@@ -50,4 +50,4 @@ GLYPH_FX equ GLYPH_NOISE+1
 GLYPH_PROGRESS equ #1c
 GLYPH_LEVEL equ #1d
 GLYPH_RAIL equ #1e
-GLYPH_THUMB equ #1f
+GLYPH_RAIL_RIGHT equ #1f

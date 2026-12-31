@@ -46,7 +46,10 @@ Tick
 .menu
     ld a,(MenuKind)
     or a
-    jp nz,MenuTick
+    jr z,.normal
+    call ModPollEnd
+    jp MenuTick
+.normal
     ld hl,(CurrentItem)
     ld (OldSelection),hl
     call Pulse_Check
@@ -79,17 +82,19 @@ Tick
     jr z,.cancel
 .poll
     call Pulse_Poll
+    ld (LoadPtr),hl
     or a
     jr nz,.update
     call Pulse_Check
     cp PS_LOADING
-    ret z
+    jp z,Render
     call StartTitle
     jr .update
 .cancel
     call Pulse_Stop
     jr .update
 .input
+    call ModPollEnd
     call UiEvents
     ld hl,(Action)
     ld a,h
@@ -104,6 +109,18 @@ Tick
     ld a,(ControlsDirty)
     or a
     jr nz,.updateScreen
+    ld a,(ModPageDirty)
+    or a
+    jr nz,.updateScreen
+    ld a,(DriverActive)
+    or a
+    jr z,.due
+    ld a,(SV_FRAMES)
+    ld hl,DriverLast
+    sub (hl)
+    cp 25
+    jr nc,.updateScreen
+.due
     call TimelineDue
     ret z
 .updateScreen
@@ -139,6 +156,20 @@ Tick
 ViewKey
     call Pulse_Key
     ret z
+    cp HK_GS_LOG
+    jr nz,.other
+    bit 7,c
+    jr nz,.eat
+    ld a,(GSLogVisible)
+    xor 1
+    ld (GSLogVisible),a
+    jr .eat
+.other
+    ld b,a
+    ld a,(GSLogVisible)
+    or a
+    jr nz,.eat
+    ld a,b
     cp HK_PROFILE
     ret nz
     bit 7,c
@@ -191,8 +222,7 @@ Key
     ld a,(Format)
     cp FMT_SNDH
     jr nz,.done
-    ld a,1
-    ld (HeaderDirty),a
+    call TrackRedraw
     ld a,Q_SNDH_STEP
     jp Pulse_Query
 .done
@@ -394,6 +424,7 @@ Reindex
     ld (CurrentItem),hl
     ld (ListTop),hl
     ld a,(Filter)
+    add a,FILTER_ALL
     call Pulse_Filter16
     ld (Visible),hl
     ret
@@ -452,19 +483,40 @@ Open
     ldir
     xor a
     ld (AdvanceArmed),a
+    call ShowLoading
     ld hl,(Scan)
     call Pulse_Begin16
+    ld (LoadPtr),hl
     or a
     ret nz
     call Pulse_Check
     cp PS_LOADING
-    jr nz,StartTitle
+    jr z,.empty
+    ; A synchronous load has no polling frame to show its final size.
+    ld hl,Length32
+    ld (LoadPtr),hl
+    call PresentLoading
+    jr StartTitle
 .empty
     xor a
     ret
-StartTitle
+TrackRedraw
+    xor a
+    ld (ModSampleValid),a
+    ld (TrackerLevelsBufReady),a
     ld a,1
+    ld (ViewDirty),a
     ld (DeckDirty),a
+    ld (HeaderDirty),a
+    ret
+StartTitle
+    ld hl,0
+    ld a,l
+    ld (TrackerPage),a
+    ld (GSRetry),a
+    ld (GSTicks),hl
+    ld (GSTicks+2),hl
+    call TrackRedraw
     ld hl,Pending
     ld de,Title
     ld bc,63
@@ -480,14 +532,104 @@ StartTitle
     ret
 
 ; Рисуем только при изменении. Вызов Pulse_Entry восстанавливает окно 3.
+LoadPtr dw 0
+NoticeVisible db 0
+GSRetry db 0
+NoticeLoading equ 3
+LoadingEdges
+    ld (LoadingDMA+1),a
+    call dma_wait
+    ld hl,LoadingDMA
+    call set_ports
+    jp dma_wait
+LoadingDMA
+    db #1a,0,#1b,0,#1c,PAGE_PANELS
+    db #1d,128+LoadingX-1,#1e,LoadingY,#1f,PAGE_PANELS
+    db #26,LoadingStride/2-1,#28,LoadingHeight-1,#27,#31,#ff
+ShowLoading
+    ld hl,0
+    ld (LoadPtr),hl
+PresentLoading
+    call UpdateLoading
+LoadingWait
+    halt
+    ret
+
+UpdateLoading
+    call Pulse_Copy
+    ld a,(BackPage)
+    SETPAGE3 a
+    SETPAGE2 PAGE_VIEW_LUT
+    call DrawLoading
+    RESTPAGE2
+    RESTPAGE3
+    xor a
+    call Pulse_Fonts
+    ld a,(NoticeVisible)
+    cp NoticeLoading
+    jr z,.present
+    xor a
+    call LoadingEdges
+    ld a,NoticeLoading
+    ld (NoticeVisible),a
+.present
+    ld a,(BackPage)
+    jp Pulse_Present
+
 Render
+    ld a,(PlayState)
+    cp PS_LOADING
+    jp z,UpdateLoading
+    ld a,(NoticeVisible)
+    cp NoticeLoading
+    jr nz,.checkState
+    ld a,LoadingStride
+    call LoadingEdges
+.checkState
+    ld a,(PlayState)
+    cp PS_PLAYING
+    jr nz,.checkError
+    ld a,(NoticeVisible)
+    cp 2
+    jr nz,.checkError
+    ld a,(Error)
+    cp ERR_TIMEOUT
+    jr nz,.checkError
+    ld a,(GSRetry)
+    bit 1,a
+    jr nz,.resumePoll
+    ld a,(SV_FRAMES)
+    ld hl,GSPollFrame
+    sub (hl)
+    cp 50
+    ld a,2
+    jr c,.visible
+    ; Resume the view even if the card still cannot report position.
+.resumePoll
+    xor a
+    ld (Error),a
+.checkError
+    ld a,(Error)
+    or a
+    jr nz,.notice
+    ld a,(NoticeVisible)
+    or a
+    call nz,TrackRedraw
+    xor a
+    jr .visible
+.notice
+    ld a,1
+.visible
+    ld (NoticeVisible),a
     ; Low-byte mirrors retained for ABI v3.
     ld a,(CurrentItem)
     ld (Selection),a
     ld a,(ListTop)
     ld (Top),a
     FRAME_MARK ProfCopy
-    call Pulse_Copy
+    ld a,(ViewDirty)
+    or a
+    call z,Pulse_Copy
     FRAME_MARK ProfFiles
     ld a,(BackPage)
     SETPAGE3 a
@@ -498,12 +640,9 @@ Render
     ld (ViewDirty),a
     inc a
     ld (DeckDirty),a
-    xor a
-    ld hl,TextBase
-    ld de,TextBase+1
-    ld bc,TextBytes-1
-    ld (hl),a
-    ldir
+    ld (ListDirty),a
+    ld (HeaderDirty),a
+    call ClearTextPage
     ld hl,LogoRect
     call Pulse_Rect
     ld c,AttrPanel
@@ -526,6 +665,8 @@ Render
     dec a
     ld (HeaderDirty),a
     call DrawHeader
+    ld a,(DriverActive)
+    ld (DriverDirty),a
 .rows
     ld a,(ListDirty)
     or a
@@ -630,17 +771,55 @@ Render
     ld hl,(CurrentItem)
     ld (LastSelection),hl
     SETPAGE2 PAGE_VIEW_LUT
+    ld a,(MenuKind)
+    cp SetupKind
+    jr nz,.driver
+    call DriverTimer
+    call DrawSetup
+    RESTPAGE2
+    jr .noScope
+.driver
+    ld a,(DriverActive)
+    or a
+    jr z,.player
+    ld a,(NoticeVisible)
+    or a
+    jr nz,.player
+    call DriverTimer
+    RESTPAGE2
+    SETPAGE2 PAGE_DRIVER
+    call Drv.Draw
+    jr .menu
+.player
     call DrawDeck
     call DrawLevels
     FRAME_MARK ProfPattern
-    call DrawTimeline
+    ld a,(NoticeVisible)
+    or a
+    jr z,.timeline
     ld a,(MenuKind)
-    cp SetupKind
-    call z,DrawSetup
+    or a
+    call z,DrawNotice
+    jr .menu
+.timeline
+    call DrawTimeline
+.menu
     RESTPAGE2
     FRAME_MARK ProfMenu
     call DrawMenu
+    ld a,(DriverActive)
+    or a
+    jr nz,.noScope
+    ld a,(NoticeVisible)
+    or a
+    jr z,.scopes
+.noScope
+    xor a
+    call Pulse_Fonts
+    jr .present
+.scopes
     call DrawScopes
+.present
     RESTPAGE3
     ld a,(BackPage)
     jp Pulse_Present
@@ -665,6 +844,32 @@ PaintAttr
     edup
     ret
 
+
+; Clear both halves of every text row before rebuilding the hidden view.
+ClearTextPage
+    ld a,(BackPage)
+    ld (ClearCodes+11),a
+    ld (ClearAttrs+11),a
+    ld hl,ClearCodes
+    call set_ports
+    call dma_wait
+    ld hl,ClearAttrs
+    call set_ports
+    jp dma_wait
+
+    align 2
+ClearSeed
+    dw 0,PanelPaper*257
+    macro ClearHalf seed,x
+    db #1a,low (seed-ViewBase),#1b,high (seed-ViewBase),#1c,PAGE_VIEW
+    db #1d,x,#1e,0,#1f,0
+    db #26,TextAttr/2-1,#28,TextRows-1,#27,DMA_FILL|DMA_DALGN,#ff
+    endm
+ClearCodes
+    ClearHalf ClearSeed,0
+ClearAttrs
+    ClearHalf ClearSeed+2,TextAttr
+
 ClearField
     ld (FieldRect),hl
     ld hl,FieldRect
@@ -684,6 +889,45 @@ ShortStr
     inc hl
     djnz ShortStr
     ret
+; Tick polls once even with a menu open. Rendering consumes the same sample.
+ModPollEnd
+    xor a
+    ld (ModSampleValid),a
+    ld (TrackerLevelsBufReady),a
+    ld a,(Format)
+    cp FMT_XM
+    jr z,.poll
+    cp FMT_S3M
+    jr z,.poll
+    cp FMT_MOD
+    ret nz
+.poll
+    ld a,(PlayState)
+    cp PS_PLAYING
+    ret nz
+    call Pulse_Position
+    ld (ModSampleError),a
+    ld (ModSampleRow),bc
+    ld (ModSampleSpeed),de
+    ld a,1
+    ld (ModSampleValid),a
+    ret nz
+    ld a,h
+    or l
+    ret z
+    ld de,TrackerLevelsBuf
+    ld bc,TRACKER_BANDS
+    ldir
+    ld a,1
+    ld (TrackerLevelsBufReady),a
+    ret
+TrackerLevelsBufReady db 0
+TrackerLevelsBuf ds TRACKER_BANDS
+ModSampleValid db 0
+ModSampleError db 0
+ModSampleRow dw 0
+ModSampleSpeed dw 0
+
     include "src/view/diagnostic.asm"
     include "src/ts/text.asm"
     include "src/view/header.asm"
@@ -715,6 +959,7 @@ PutPSG
     include "src/view/strings.inc"
     include "src/view/panel_edges.asm"
     include "src/view/vars.inc"
+    include "src/view/driver_link.asm"
     include "src/view/scope_edges.asm"
     assert $ <= ViewLutBase
     savebin "build/view.bin",ViewBase,$-ViewBase
@@ -724,6 +969,10 @@ PutPSG
     include "src/view/load_error.asm"
     include "src/view/track_info.asm"
     include "src/view/gs_info.asm"
+    include "src/view/driver_timer.asm"
+Tr_Frames
+    include "src/view/buttons.inc"
+    assert $-Tr_Frames == TR_COUNT*2*16*16/2
     assert $ <= ViewWindow3
     savebin "build/view_lut.bin",ViewLutBase,$-ViewLutBase
 
@@ -731,3 +980,11 @@ PutPSG
     include "src/view/spectrum_pitch.inc"
     assert $ == ViewWindow3
     savebin "build/spectrum.bin",ViewLutBase,$-ViewLutBase
+
+    org ViewLutBase
+    include "src/view/driver.asm"
+    assert $ <= #a000
+DriverMap equ #a000
+    org DriverMap
+    incbin "build/driver-map.bin"
+    savebin "build/driver.bin",ViewLutBase,$-ViewLutBase

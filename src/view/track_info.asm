@@ -3,6 +3,11 @@
 DrawTrackInfo
     xor a
     ld (GSChannels),a
+    ld (DriverChannels),a
+    ld (ModTotal),a
+    ld (ModTotal+1),a
+    ld (ModTotal+2),a
+    ld (HeaderTiles+1),a
     ld hl,TrackAt
     call ClearField
     ld hl,InfoAt
@@ -35,7 +40,12 @@ DrawTrackInfo
     call ShortStr
     call Pulse_Track
     or a
-    jp nz,GSInfo
+    jr z,.ayView
+    ld a,(Format)
+    cp FMT_SNDH
+    jp z,SndInfoView
+    jp GSInfo
+.ayView
     ; IX — имя из модуля, BC — автор, если есть отдельное поле.
     push bc
     push ix

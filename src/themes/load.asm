@@ -156,6 +156,8 @@ ThemeWC
     jp ThemeFind
 
 ThemeStore
+    ld hl,0 ; opaque T9 even for legacy themes
+    ld (TextPalette+18),hl
     add a,high ThemeSlots
     ld d,a
     ld e,0

@@ -7,10 +7,14 @@ DrawLevels
     cp PS_PAUSED
     ret nz
 .snapshot
+    ld a,(Format)
+    cp FMT_SNDH
+    ret z                   ; STAT is read once by SndProgress
     call Pulse_AY
     or a
     ret nz
     ld (LiveRow),ix
+DrawAYSnapshot
     ld a,(hl)
     or a
     ret z

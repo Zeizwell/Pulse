@@ -10,7 +10,9 @@ WaveTwoRows
 ; Вход: окно 3 = скрытый текст. Запрос/приём волны выполняет ядро.
 ; В стабильном кадре после приёма шрифтов нет копий или растеризации.
 DrawScopes
-    call ScopeMode
+    call CanScope
+    ld a,0                      ; non-AY: present text on every raster line
+    call z,ScopeMode
     call Pulse_Fonts
     or a
     ret z
@@ -40,6 +42,11 @@ WaveLayout
     ld a,PAGE_WAVE_B
 .side
     ld (WavePage),a
+    ld a,(AY_FX_Mask)
+    or a
+    jr nz,.key
+    set 7,c
+.key
     ld a,(hl)
     ld (hl),c
     xor c
@@ -52,10 +59,23 @@ WaveLayout
     ret z
 .changed
     ld (hl),a
-    ld a,c
-    ld hl,WaveWide
     ld d,TrackerWaveY
     ld e,TrackerBands
+    ld a,c
+    bit 7,c
+    jr z,.rp
+    and #7f
+    ld hl,WaveWide
+    cp FontScope3
+    jr c,.setup
+    ld hl,WaveFull
+    ld d,LocalSingleY
+    jr z,.setup
+    ld d,LocalUpperY
+    ld e,TrackerBands*2
+    jr .setup
+.rp
+    ld hl,WaveWide
     cp FontTracker3
     jr z,.setup
     ld hl,WaveNarrow
@@ -85,6 +105,10 @@ WaveLayout
     ld a,(WaveRow)
     add a,high ViewLutBase
     ld d,a
+    ld a,(WaveRebuild)
+    or a
+    call nz,WaveLocalCodes
+    ld a,d
     add a,high (TextBase-ViewLutBase)
     ld h,a
     ld l,FileAttrX
@@ -109,6 +133,15 @@ WaveLayout
     ret z
     ld a,(WaveRow)
     add a,WavePairRows
+    cp LocalUpperY+TrackerWaveH
+    jr nz,.meter
+    ld a,(AY_FX_Mask)
+    or a
+    ld a,LocalUpperY+TrackerWaveH
+    jp nz,.loop
+    ld a,LocalLowerY
+    jp .loop
+.meter
     cp ScopeFirstMeterY
     jp nz,.loop
     ; Только в Scope 6 между тройками стоят шкалы и вторая шапка.
@@ -117,6 +150,30 @@ WaveLayout
     jp nz,.loop
     ld a,ScopeLowerY
     jp .loop
+
+; PUSH заполняет оба глифа столбца подряд. Для RP остаётся порядок SDK.
+WaveLocalCodes
+    ld a,(AY_FX_Mask)
+    or a
+    ret nz
+    ld a,(DeckMode)
+    or a
+    ld e,TrackerWaveX
+    jr nz,.start
+    ld e,ScopeWaveX
+.start
+    ld b,WaveColumns
+    ld a,FontFirst
+.col
+    ld (de),a
+    inc a
+    inc d
+    ld (de),a
+    inc a
+    dec d
+    inc e
+    djnz .col
+    ret
 
 ; При смене раскладки/каталога подготовить две текстовые строки.
 ; Кодировка файла произвольна, поэтому копируем его глифы в #00..#33.

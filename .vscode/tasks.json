@@ -15,6 +15,13 @@
         "isDefault": true
       },
       "problemMatcher": []
+    },
+    {
+      "label": "Pulse — Unreal (Trinity)",
+      "type": "shell",
+      "command": "cmd.exe",
+      "args": ["/c", "build.bat", "--unreal"],
+      "problemMatcher": []
     }
   ]
 }

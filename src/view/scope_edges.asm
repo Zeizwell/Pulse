@@ -32,7 +32,7 @@ EdgeRow equ TrackerWaveY-1
 EdgeBytes equ FilePanelX
     assert EdgeRow > MenuTileY+2 && EdgeBytes*2 <= 128
 EdgeRowDMA
-    db #1a,0,#1b,EdgeRow,#1c,PAGE_PANELS
+    db #1a,0,#1b,16,#1c,PAGE_PANELS
     db #1d,128,#1e,EdgeRow,#1f,PAGE_PANELS
     db #26,EdgeBytes/2-1,#28,0,#27,#01,#ff
 
@@ -51,8 +51,11 @@ ScopeEdges
     ld a,EdgeBytes
 .plain
     ld (EdgeRowDMA+1),a
+    ld a,(Format)
+    sub FMT_MOD
+    cp FMT_S3M-FMT_MOD+1
     ld hl,EdgeRowDMA
-    call set_ports
+    call nc,set_ports
     pop af
     push af
     add a,a

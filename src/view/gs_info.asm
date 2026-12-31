@@ -1,8 +1,5 @@
 ; PAGE_VIEW_LUT. Query replies are shared, copy before the next request.
-GSInfo
-    ld a,(Format)
-    cp FMT_SNDH
-    jr nz,.gs
+SndInfoView
     ld a,Q_SNDH_INFO
     call Pulse_Query
     or a
@@ -11,7 +8,7 @@ GSInfo
     ld b,InfoWidth
     ld c,AttrTrackValue
     jp ShortStr
-.gs
+GSInfo
     cp FMT_MOD
     ret c
     cp FMT_S3M+1
@@ -36,36 +33,52 @@ GSInfo
     ret nc
     inc a
     ld (GSChannels),a
+    ld (DriverChannels),a
+    ld a,PanelW
+    ld (HeaderTiles+1),a
     inc hl
     ld de,GSOrders
-    ld bc,4
+    ld bc,2
     ldir
+    inc hl
+    inc hl
     ld de,InfoBuffer
     ld bc,28
     ldir
     xor a
     ld (de),a
+    ld a,(Format)
+    cp FMT_XM
+    jr z,.tracker
+    cp FMT_S3M
+    jr z,.tracker
+    cp FMT_MOD
+    jr nz,.title
+    ld hl,InfoBuffer+25
+    jr .frames
+.tracker
+    ld bc,0
+    ld de,1
+    ld a,Q_TRACKER_STATUS
+    call Pulse_Query
+    or a
+    jr nz,.title
+    ld a,b
+    cp 9
+    jr nz,.title
+    ld de,6
+    add hl,de
+.frames
+    ld de,ModTotal
+    ld bc,3
+    ldir
+.title
     ld hl,InfoBuffer
     call InfoSkip
     ld de,InfoValueAt
     ld b,28
     ld c,AttrTrackValue
-    call ShortStr
-    ld de,InfoAt+36
-    ld hl,.ch
-    ld c,AttrTrackLabel
-    call PutStr
-    ld a,(GSChannels)
-    ld c,AttrTrackValue
-    call TwoDigits
-    ld hl,.ins
-    ld c,AttrTrackLabel
-    call PutStr
-    ld hl,(GSInstruments)
-    ld c,AttrTrackValue
-    jp GSCount
-.ch db "Ch: ",0
-.ins db "  Instr: ",0
+    jp ShortStr
 
 GSOrderCount
     ld a,(GSChannels)
@@ -95,241 +108,387 @@ GSDetails
     ret z
     xor a
     ld (GSFirst),a
-    ld (GSInstrument),a
-    ld a,PatternX
-    ld (GSColumn),a
-.group
-    ld a,(GSFirst)
-    ld e,a
-    ld d,0
-    ld bc,0
-    ld a,4
-    call Pulse_Query
+
+    ld a,(DeckMode)
     or a
-    ret nz
-    ld a,(GSFirst)
-    cp 24
-    ld a,30
-    jr nz,.size
-    ld a,22
-.size
-    cp b
-    ret nz
-    sub 6
-    ld de,6
-    add hl,de
-    ld de,GSVoices
-    ld c,a
-    ld b,0
-    ldir
+    jp nz,GSTracker
     ld hl,(GSLastPosition)
     ld e,h
     ld d,l
     ld a,(GSFirst)
     ld c,a
     ld b,0
-    ld a,3
-    call Pulse_Query
-    or a
-    jr nz,.noRow
-    ld a,(Format)
-    cp FMT_MOD
-    ld a,20
-    jr z,.length
-    ld a,64
-.length
-    cp b
-    jr z,.row
-.noRow
-    ld hl,GSBlankRow
-.row
-    push hl
-    pop ix
-    ld iy,GSVoices
-    ld a,(GSColumn)
-    ld e,a
-    ld d,high DeckAt
-    ld c,AttrTrackLabel
-    ld hl,.tracker
-    ld a,(DeckMode)
-    or a
-    jr nz,.label
-    ld hl,.meters
-.label
-    call PutStr
-    ld a,(GSFirst)
-    or a
-    call z,GSPattern
-    ld bc,4
-    add ix,bc
-    ld a,12
-    ld (GSLeft),a
-    ld d,high PatternAt
-.line
-    ld a,(GSColumn)
-    ld e,a
-    ld c,AttrTrackLabel
-    ld hl,GSFirst
-    inc (hl)
-    ld a,(hl)
-    call TwoDigits
-    inc e
-    ld c,AttrTrackValue
-    ld l,(iy+0)
-    ld h,high Note_T
-    dup 3
-    ld a,(hl)
-    call PutCh
-    inc h
-    edup
-    inc e
-    ld a,(iy+1)
-    call HexPair
-    inc e
-    ld a,(Format)
-    cp FMT_MOD
-    jr nz,.five
-    ld a,(ix+0)
-    and #f0
-    ld b,a
-    ld a,(ix+2)
-    rrca
-    rrca
-    rrca
-    rrca
-    and #0f
-    or b
-    ld b,a
-    ld a,(ix+2)
-    and #0f
-    ld h,a
-    ld l,(ix+3)
-    push hl
-    ld hl,4
-    jr .event
-.five
-    ld b,(ix+1)
-    ld h,(ix+3)
-    ld l,(ix+4)
-    push hl
-    ld hl,5
-.event
-    push de
-    ex de,hl
-    add ix,de
-    pop de
-    ld a,(GSInstrument)
-    or a
-    jr nz,.mode
-    ld a,b
-    ld (GSInstrument),a
-.mode
-    ld a,(DeckMode)
-    or a
-    jr z,.bar
-    ld a,b
-    call HexPair
-    inc e
-    pop hl
-    push hl
-    ld a,h
-    call HexPair
-    pop hl
-    ld a,l
-    call HexPair
-    jr .next
-.bar
-    pop hl
-    ld a,(iy+1)
-    srl a
-    srl a
-    srl a
-    ld b,8
-.segment
-    ld c,InkRemaining
-    or a
-    jr z,.paint
-    dec a
-    ld c,InkProgress
-.paint
-    push af
-    ld a,GLYPH_PROGRESS
-    call PutCh
-    pop af
-    djnz .segment
-.next
-    inc iy
-    inc iy
-    inc d
-    ld a,(GSChannels)
-    ld hl,GSFirst
-    cp (hl)
-    jp z,GSName
-    ld hl,GSLeft
-    dec (hl)
-    jp nz,.line
-    ld a,(GSColumn)
-    add a,21
-    ld (GSColumn),a
-    jp .group
-.tracker db "Ch Key Lv In FX  ",0
-.meters db "Ch Key Lv Level   ",0
-
-GSPattern
-    push de
-    ld de,PatternLabelAt+16
-    ld hl,.pat
-    ld c,AttrTrackLabel
-    call PutStr
-    ld c,AttrTrackValue
-    ld a,(ix+1)
-    call HexPair
-    pop de
-    ret
-.pat db "Pattern: ",0
-
-GSName
-    ld a,(GSInstrument)
-    or a
-    ret z
-    ld e,a
-    ld d,0
-    ld bc,0
-    ld a,2
+    ld a,Q_GS_ROW
     call Pulse_Query
     or a
     ret nz
     ld a,b
-    cp 31
+    cp 4
     ret c
-    inc hl
-    inc hl
-    ld de,InfoBuffer
-    ld bc,28
-    ldir
-    xor a
-    ld (de),a
-    ld de,TextBase+28*TextStride+PatternX
-    ld c,AttrTrackLabel
-    ld hl,.label
-    call PutStr
-    ld c,AttrTrackValue
-    ld a,(GSInstrument)
-    call HexPair
-    inc e
-    push de
-    ld b,28
-    call Spaces
-    pop de
-    ld hl,InfoBuffer
-    jp PutStr
-.label db "Instr: ",0
+    push hl
+    pop ix
+GSReadRows
+    ld l,(ix+2)
+    ld h,(ix+3)
+    ld (GSRows),hl
+    ret
 GSChannels db 0
 GSOrders dw 0
-GSInstruments dw 0
-GSVoices ds 24
-GSBlankRow ds 64,0
+
 GSFirst db 0
-GSColumn db 0
-GSLeft db 0
-GSInstrument db 0
+
+GSValid db 0
+GSClock
+    ld a,(SV_FRAMES)
+    ld hl,GSTicks+3
+    ld b,a
+    sub (hl)
+    ld (hl),b
+    ld b,a
+    ld a,(TimelineDirty)
+    or a
+    ret nz
+    ld a,(PlayState)
+    cp PS_PLAYING
+    ret nz
+    ld e,b
+    ld d,0
+    ld hl,(GSTicks)
+    add hl,de
+    ld (GSTicks),hl
+    jr nc,.second
+    ld hl,GSTicks+2
+    inc (hl)
+.second
+    ld a,(ClockLeft)
+    add a,b
+    ld (ClockLeft),a
+    cp 50
+    ret c
+    jp ClockAdvance
+GSClockDraw
+    ld de,TimeAt
+    ld c,AttrTrackValue
+    ld hl,(GSTicks)
+    ld a,(GSTicks+2)
+    call Clock
+    ld a,(ClockRemainder)
+    ld (ClockLeft),a
+    ld a,'/'
+    call PutCh
+    ld hl,(ModTotal)
+    ld a,(ModTotal+2)
+    ld b,a
+    or h
+    or l
+    ld a,b
+    jp nz,Clock
+.unknown
+    ld hl,UnknownTime
+    jp PutStr
+ModTotal defs 3
+GSRows dw 64
+GSFill db 255
+GSBar
+    ld a,(GSLastPosition)
+    call .scale
+    ld de,(GSRows)
+    call .divide
+    push af
+    ld a,(GSLastPosition+1)
+    call .scale
+    pop af
+    ld e,a
+    ld d,0
+    add hl,de
+    ld de,(GSOrders)
+    call .divide
+    ld hl,GSFill
+    cp (hl)
+    ret z
+    ld (hl),a
+    ld hl,ProgressAt
+    ld b,ProgressWidth
+.draw
+    ld (hl),GLYPH_PROGRESS
+    set 7,l
+    ld (hl),InkRemaining
+    or a
+    jr z,.empty
+    dec a
+    ld (hl),InkProgress
+.empty
+    res 7,l
+    inc l
+    djnz .draw
+    ret
+.scale
+    ld l,a
+    ld h,high TickAdvance
+    ld a,(hl)
+    inc h
+    ld h,(hl)
+    ld l,a
+    ret
+.divide
+    ld a,d
+    or e
+    ret z
+    xor a
+.loop
+    sbc hl,de
+    ret c
+    inc a
+    cp ProgressWidth
+    ret z
+    or a
+    jr .loop
+
+; Каждое чтение Pulse_Position идёт через API, без обращений вида к портам.
+GSParamsRect db low ParamsAt,high ParamsAt,(low ModMeter)-(low ParamsAt),1+(high ChannelsLabelAt)-(high ParamsAt)
+GSProgress
+    call ModCheckNotes
+    call GSClock
+    ld a,(TimelineDirty)
+    or a
+    jr z,.query
+    xor a
+    ld (GSValid),a
+    ld (TimelineDirty),a
+    dec a
+    ld (GSFill),a
+    xor a
+    ld hl,GSParamsRect
+    call ClearPanelRect
+    call GSClockDraw
+.query
+    ld a,(Caps)
+    and CAP_GS
+    ret z
+    call TrackerLevels
+    ld a,(GSRetry)
+    or a
+    jr z,.poll
+    ; One missed MOD reply must not hide row zero for a full second.
+    bit 1,a
+    jr z,.backoff
+    ld a,1
+    ld (GSRetry),a
+    jr .poll
+.backoff
+    ld a,(SV_FRAMES)
+    ld hl,GSPollFrame
+    sub (hl)
+    cp 50
+    ret c
+.poll
+    ld a,(SV_FRAMES)
+    ld (GSPollFrame),a
+    call ModPosition
+    or a
+    jr z,.positionOK
+    cp ERR_TIMEOUT
+    ret nz
+    ld hl,GSRetry
+    bit 0,(hl)
+    ret nz
+    set 0,(hl)
+    ld a,(Format)
+    cp FMT_MOD
+    jr nz,.notice
+    set 1,(hl)
+.notice
+    ld a,ERR_TIMEOUT
+    ld (Error),a
+    ld a,2                      ; recoverable position timeout
+    ld (NoticeVisible),a
+    ld a,(MenuKind)
+    or a
+    ret nz
+    jp DrawNotice
+.positionOK
+    call ModCheckSpeed
+    xor a
+    ld (GSRetry),a
+    ld a,(GSValid)
+    or a
+    jr z,.changed
+    ld hl,(GSLastPosition)
+    sbc hl,bc
+    jr nz,.moved
+    ld hl,(GSLastPosition+2)
+    sbc hl,de
+    ret z
+    jr .changed
+.moved
+    ld a,(GSLastPosition+1)
+    cp b
+    jr nz,.changed
+    ld hl,(GSLastPosition+2)
+    sbc hl,de
+    jr nz,.changed
+    ld (GSLastPosition),bc
+    call GSDetails
+    jp GSBar
+.changed
+    ld (GSLastPosition),bc
+    ld (GSLastPosition+2),de
+    ld a,1
+    ld (TimelineVisible),a
+    ld (GSValid),a
+    call GSDetails
+    call GSBar
+    ld de,ParamsAt
+    ld hl,GSSizeLabel
+    ld c,AttrTrackLabel
+    call PutStr
+    call GSSize
+    ld de,PatternLabelAt
+    ld hl,GSPositionLabel
+    ld c,AttrTrackLabel
+    call PutStr
+    ld de,PatternValueAt
+    ld a,(GSLastPosition+1)
+    inc a
+    ld c,AttrTrackValue
+    call HexPair
+    ld de,GSLenAt
+    ld hl,GSLenLabel
+    ld c,AttrTrackLabel
+    call PutStr
+    ld de,GSLenValueAt
+    ld c,AttrTrackValue
+    call GSOrderCount
+    ld de,SpeedLabelAt
+    ld hl,SpeedLabel
+    ld c,AttrTrackLabel
+    call PutStr
+    ld de,SpeedValueAt
+    ld a,(GSLastPosition+3)
+    ld c,AttrTrackValue
+    call HexPair
+    ld de,ChannelsLabelAt
+    ld hl,GSChannelsLabel
+    ld c,AttrTrackLabel
+    call PutStr
+    ld de,ChannelsValueAt
+    ld a,(GSChannels)
+    ld c,AttrTrackValue
+    jp TwoDigits
+
+SndProgress
+    ld a,Q_SNDH_STATUS
+    call Pulse_Query
+    or a
+    ret nz
+    push hl
+    ld a,(TimelineDirty)
+    or a
+    jr z,.values
+    xor a
+    ld (TimelineDirty),a
+    ld (SndClockValid),a
+    call ClearParams
+    ld a,1
+    ld (TimelineVisible),a
+    ld de,ParamsAt
+    ld hl,.song
+    ld c,AttrTrackLabel
+    call PutStr
+.values
+    pop ix
+    ld a,(ix+SND_REGS+14)
+    cp 'Y'
+    jr nz,.songInfo
+    ld a,(ix+SND_REGS+15)
+    cp 'M'
+    jr nz,.songInfo
+    push ix
+    push ix
+    pop hl
+    ld de,SND_REGS
+    add hl,de
+    ld de,SndAY+AyRegs-AyData
+    ld bc,14
+    ldir
+    ld a,(ix+SND_FRAME)
+    ld (SndAY+AyTicks-AyData),a
+    ld e,(ix+SND_REGS+13)
+    ld d,0
+    ld hl,SndAY
+    ld (hl),1
+    call DrawAYSnapshot
+    pop ix
+.songInfo
+    ld de,OrderValueAt
+    ld c,AttrTrackValue
+    ld a,(ix+SND_SONG)
+    call TwoOrThree
+    ld a,'/'
+    call PutCh
+    ld a,(ix+SND_COUNT)
+    call TwoOrThree
+    ld de,PatternLabelAt
+    ld hl,.load
+    ld c,AttrTrackLabel
+    call PutStr
+    ld de,PatternValueAt
+    ld l,(ix+SND_LOAD)
+    ld h,(ix+SND_LOAD+1)
+    call .percent
+    ld de,SpeedLabelAt
+    ld hl,.peak
+    ld c,AttrTrackLabel
+    call PutStr
+    ld de,SpeedValueAt
+    ld l,(ix+SND_PEAK)
+    ld h,(ix+SND_PEAK+1)
+    call .percent
+.timeline
+    ; Align the two 50 Hz counters with the shared clock renderer.
+    push ix
+    pop iy
+    ld de,SND_LENGTH-T_TICKS
+    add iy,de
+    ld de,SND_FRAME-R_TIME
+    add ix,de
+    ld a,(SndClockValid)
+    or a
+    jr z,.sync
+    ld l,(ix+R_TIME)
+    ld h,(ix+R_TIME+1)
+    ld de,(LastTime)
+    or a
+    sbc hl,de
+    ld a,h
+    or a
+    jr nz,.sync
+    ld a,l
+    cp 50
+    jp c,TickTime
+.sync
+    ld a,1
+    ld (SndClockValid),a
+    jp TimelineClock
+.song db "Song",0
+.load db "Load",0
+.peak db "Peak",0
+.percent
+    ; 200 us is 1% of the 20 ms frame budget.
+    ld bc,-200
+    ld a,-1
+.next
+    inc a
+    add hl,bc
+    jr nc,.print
+    cp 255
+    jr nz,.next
+.print
+    ld c,AttrTrackValue
+    call TwoOrThree
+    ld a,'%'
+    jp PutCh
+
+SndClockValid db 0
+
+    include "src/view/gs_tracker.asm"

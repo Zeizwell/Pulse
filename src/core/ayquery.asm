@@ -1,10 +1,26 @@
 ; Снимок регистров и формы R13 принадлежат одному тику.
-; Не даём кадровому IM1 перенастроить DMA посреди команды.
+; Во время растровых подмен нельзя закрывать IRQ на всю передачу DMA.
 ReadAY
     ld a,(Format)
     call IsAY
     ld a,ERR_DEVICE
     ret nz
+    ld a,(RasterActive)
+    or a
+    jr z,.dma
+.snapshot
+    ld a,(SV_FRAMES)
+    ld hl,AyData
+    ld de,Reply
+    ld bc,AyDataSize
+    ldir
+    ld de,(AyShapes)
+    ld ix,RowFront
+    ld hl,SV_FRAMES
+    cp (hl)
+    jr nz,.snapshot          ; кадровый IM1 опубликовал следующий тик
+    jr .done
+.dma
     ld a,i
     di
     push af

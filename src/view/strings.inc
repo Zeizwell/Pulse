@@ -15,7 +15,7 @@ AyOnly db "AY ",0
 Drive0 db "   SD 1  ",0
 Drive1 db "   SD 2  ",0
 Drive2 db " Trin SD ",0
-Filters db "All",0,"PT3",0,"MOD",0,"XM ",0,"S3M",0,"PT2",0,"FTC",0,"STC",0,"ASC",0,"STP",0,"SQT",0,"AS0",0,"PT1",0,"PSC",0,"PSM",0,"FXM",0,"VTX",0,"YM ",0,"PSG",0,"SND",0
+Filters db "ALL ","PSG ","DIGI"
 
 Up db "[..]",0
 States dw Empty,Ready,Playing,Paused,Loading
@@ -41,7 +41,6 @@ NoGS db "No compatible card for this format",0
 Timeout db "GS timeout",0
 Busy db "Wait for current load",0
 Full db "Directory cache full - partial list",0
-TimeLabel db "Time: ",0
 IdleClock db "--:--/--:--",0
 IdleOrder db "--/--",0
 IdleHex db "--",0
@@ -105,5 +104,7 @@ FXNone db 0
 FXOne db "+FX1",0
 FXTwo db "+FX2",0
 FXBoth db "+FX",0
-GSRowLabel db "Row: ",0
-GSBpmLabel db "BPM: ",0
+GSPositionLabel db "Position:",0
+GSSizeLabel db "Size:",0
+GSLenLabel db "Len:",0
+GSChannelsLabel db "Channels:",0

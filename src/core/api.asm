@@ -63,6 +63,44 @@
     jp Kind16
     jp Filter16
     jp Index16
+    assert $ == Pulse_Driver
+    jp DriverCall
+DriverCall
+    cp DRV_SAVE+1
+    jr nc,.bad
+    ld (DriverOp),a
+    ld (DriverValue),de
+    cp DRV_PRESET
+    jr c,.tag
+    jr nz,.run
+    ld a,d
+    or a
+    jr nz,.bad
+    ld a,e
+    cp 4
+    jr nc,.bad
+    jr .run
+.tag
+    ld de,DriverTag
+    ld bc,4
+    ldir
+.run
+    ld hl,Backend_Driver
+    call MasterCall
+    ld hl,DriverReply
+    or a
+    ret z
+    ld hl,0
+    ret
+.bad
+    ld a,ERR_SIZE
+    or a
+    ld hl,0
+    ret
+DriverOp db 0
+DriverTag ds 4,0
+DriverValue dd 0
+DriverReply ds 64,0
 ReadScope
     xor a
     ret
@@ -155,14 +193,10 @@ Query
     jr z,.sndh
     call IsAY
     jp z,AYQuery
-    ld a,(GS_Kind)
-    cp GS_CLASSIC
-    jr nz,.packet
     ld a,(Format)
     cp FMT_MOD
     ld hl,ClassicQuery
     jr z,.read
-.packet
     ld a,(Caps)
     and CAP_PLAYER
 .unsupported
@@ -182,6 +216,11 @@ Query
 .send
     ld hl,Backend_Query
 .read
+    ld a,(Request)
+    cp Q_GS_ROW
+    jr nz,.call
+    ld hl,GSDecodedRow
+.call
     call Backend_Call
     ld hl,ReplyLen
     ld b,(hl)
@@ -221,6 +260,17 @@ Position
     call Backend_Call
     ld bc,(RowOrder)
     ld de,(TempoSpeed)
+    ret nz
+    ld hl,0
+    ld a,(Format)
+    cp FMT_MOD
+    jr z,.ok
+    ld a,(ReplyLen)
+    cp 9+TRACKER_BANDS
+    jr nz,.ok
+    ld hl,Reply+9
+.ok
+    xor a
     ret
 .busy
     ld a,ERR_BUSY

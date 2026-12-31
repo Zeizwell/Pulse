@@ -495,20 +495,24 @@ SndStatus
     ld (SndRead+3),a
     ld hl,SndRead
     ld de,10
-    ld a,ATARI_ST_SIZE
+    ld a,SndStatSize
     call SndSend
     ret nz
     ld hl,SndAnswer
     ld de,Reply
     ld bc,ATARI_ST_SIZE
     ldir
-    ld a,ATARI_ST_SIZE+7
+    ld de,Reply+SND_REGS
+    ld bc,16
+    ldir
+    ld a,SND_REGS+16
     ld (ReplyLen),a
     xor a
     ret
-SndRead db AYFX_P_SLOT_READ,7,0,0,0,0,0,0,ATARI_ST_SIZE,0
+SndStatSize equ ATARI_ST_SIZE+16
+SndRead db AYFX_P_SLOT_READ,7,0,0,0,0,0,0,SndStatSize,0
 SndNew db AYFX_P_SLOT_NEW,9,0,"SNDH",0,0,0,0,0
-SndStat db AYFX_P_SLOT_NEW,9,0,"STAT",ATARI_ST_SIZE,0,0,0,0
+SndStat db AYFX_P_SLOT_NEW,9,0,"STAT",SndStatSize,0,0,0,0
 SndFree db AYFX_P_SLOT_FREE,1,0,0
 SndJob db AYFX_P_JOB_STATUS,0,0
 SndMode db AYFX_P_MODE,1,0,AYFX_MODE_AY
@@ -517,7 +521,7 @@ SndIn db 0
 SndOut db 0
     db 0,0,0,0
 SndExpected db 0
-SndAnswer ds ATARI_ST_SIZE
+SndAnswer ds SndStatSize
 SndWrite db AYFX_P_SLOT_WRITE,0,0,0
 SndOffset dd 0
 SndPayload ds 513

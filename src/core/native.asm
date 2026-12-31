@@ -150,6 +150,12 @@ NativeLoad
 CancelLoad
     xor a
     ld (PlayState),a
+    ld a,(Source)
+    cp 2
+    jr z,.native
+    xor a
+    jp StartLoad16.fail
+.native
     ld a,6
     jp FileCall
 PollLoad
@@ -157,6 +163,9 @@ PollLoad
     cp PS_LOADING
     ld a,ERR_STATE
     ret nz
+    ld a,(Source)
+    cp 2
+    jp nz,StartLoad16.read
     ld a,(SV_FRAMES)
     ld (PollFrame),a
     ld a,32

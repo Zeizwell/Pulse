@@ -6,17 +6,27 @@ TimelineDue
     call Pulse_Track
     or a
     jr nz,.gs
+.every
     ld a,1
     or a
     ret
 .gs
     ld a,(Format)
     cp FMT_SNDH
-    jr z,.poll
+    jr z,.every
+    cp FMT_XM
+    jr z,.every
+    cp FMT_S3M
+    jr z,.every
+    cp FMT_MOD
+    jr nz,.slow
+    ld a,(DeckMode)
+    or a
+    jr nz,.every
+.slow
     ld a,(Caps)
     and CAP_GS
     ret z
-.poll
     ld a,(SV_FRAMES)
     ld hl,GSPollFrame
     sub (hl)
@@ -35,7 +45,12 @@ DrawTimeline
     jp z,.clear
     call Pulse_Track
     or a
-    jp nz,GSProgress
+    jr z,.ayView
+    ld a,(Format)
+    cp FMT_SNDH
+    jp z,SndProgress
+    jp GSProgress
+.ayView
     push hl
     pop iy
     ; Pulse_AY уже дал снимок этого тика. Внутри кадра не нужна вторая
@@ -89,6 +104,9 @@ DrawTimeline
     xor a
     jp Progress.paint
 .draw
+    ld a,(DriverActive)
+    or a
+    jp nz,TimelineClock
     call DeckRow
     call TimelineClock
     call TrackLabels
@@ -156,9 +174,6 @@ TrackLabels
     call PutStr
     ld de,SpeedLabelAt
     ld hl,SpeedLabel
-    call PutStr
-    ld de,TimeLabelAt
-    ld hl,TimeLabel
     jp PutStr
 
 ; В обычном кадре двигаем два счётчика. Стоимость не зависит от длины.
@@ -331,6 +346,41 @@ Clock
     pop af
     jp TwoDigits
 
+GSSize
+    ld hl,(Length32+1)
+    srl h
+    rr l
+    srl h
+    rr l
+    ld de,OrderValueAt
+    ld c,AttrTrackValue
+    ld ix,.digits
+.next
+    ld a,'0'-1
+    push bc
+    ld c,(ix+0)
+    ld b,(ix+1)
+.sub
+    inc a
+    add hl,bc
+    jr c,.sub
+    or a
+    sbc hl,bc
+    pop bc
+    push hl
+    push ix
+    call PutCh
+    pop ix
+    pop hl
+    inc ix
+    inc ix
+    ld a,e
+    cp low OrderValueAt+4
+    jr c,.next
+    ld a,'K'
+    jp PutCh
+.digits dw -1000,-100,-10,-1
+
 Decimal
     cp 10
     jr nc,TwoOrThree
@@ -421,134 +471,3 @@ Progress
     pop af
     djnz .loop
     ret
-
-; Для GS нет оценки длины в тиках. Показываем только подтверждённые поля.
-; Каждое чтение Pulse_Position идёт через API, без обращений вида к портам.
-GSProgress
-    ld a,(SV_FRAMES)
-    ld (GSPollFrame),a
-    ld a,(Format)
-    cp FMT_SNDH
-    jp z,SndProgress
-    ld a,(TimelineDirty)
-    or a
-    jr z,.query
-    xor a
-    ld (TimelineDirty),a
-    call ClearParams
-.query
-    ld a,(Caps)
-    and CAP_GS
-    ret z
-    call Pulse_Position
-    or a
-    ret nz
-    ld (GSLastPosition),bc
-    ld (GSLastPosition+2),de
-    ld a,1
-    ld (TimelineVisible),a
-    call GSDetails
-    ld de,ParamsAt
-    ld hl,OrderLabel
-    ld c,AttrTrackLabel
-    call PutStr
-    ld de,OrderValueAt
-    ld a,(GSLastPosition+1)
-    ld l,a
-    ld h,0
-    inc hl
-    ld c,AttrTrackValue
-    call GSCount
-    ld a,'/'
-    call PutCh
-    call GSOrderCount
-    ld de,PatternLabelAt
-    ld hl,GSRowLabel
-    ld c,AttrTrackLabel
-    call PutStr
-    ld de,PatternValueAt
-    ld a,(GSLastPosition)
-    ld c,AttrTrackValue
-    call HexPair
-    ld de,SpeedLabelAt
-    ld hl,SpeedLabel
-    ld c,AttrTrackLabel
-    call PutStr
-    ld de,SpeedValueAt
-    ld a,(GSLastPosition+3)
-    ld c,AttrTrackValue
-    call HexPair
-    ld de,TimeAt
-    ld hl,GSBpmLabel
-    ld c,AttrTrackLabel
-    call PutStr
-    ld a,(GSLastPosition+2)
-    ld c,AttrTrackValue
-    jp ThreeDigits
-
-SndProgress
-    ld a,Q_SNDH_STATUS
-    call Pulse_Query
-    or a
-    ret nz
-    push hl
-    call ClearParams
-    ld a,1
-    ld (TimelineVisible),a
-    ld de,ParamsAt
-    ld hl,.song
-    ld c,AttrTrackLabel
-    call PutStr
-    ld de,TimeLabelAt
-    ld hl,TimeLabel
-    ld c,AttrTrackLabel
-    call PutStr
-    pop ix
-    ld de,OrderValueAt
-    ld c,AttrTrackValue
-    ld a,(ix+SND_SONG)
-    call TwoOrThree
-    ld a,'/'
-    call PutCh
-    ld a,(ix+SND_COUNT)
-    call TwoOrThree
-    ld de,PatternLabelAt
-    ld hl,.load
-    ld c,AttrTrackLabel
-    call PutStr
-    ld de,PatternValueAt
-    ld l,(ix+SND_LOAD)
-    ld h,(ix+SND_LOAD+1)
-    call .percent
-    ld hl,.peak
-    ld c,AttrTrackLabel
-    call PutStr
-    ld l,(ix+SND_PEAK)
-    ld h,(ix+SND_PEAK+1)
-    call .percent
-    ; Align the two 50 Hz counters with the shared clock renderer.
-    push ix
-    pop iy
-    ld de,SND_LENGTH-T_TICKS
-    add iy,de
-    ld de,SND_FRAME-R_TIME
-    add ix,de
-    jp TimelineClock
-.song db "Song",0
-.load db "Load",0
-.peak db "  Peak ",0
-.percent
-    ; 200 us is 1% of the 20 ms frame budget.
-    ld bc,-200
-    ld a,-1
-.next
-    inc a
-    add hl,bc
-    jr nc,.print
-    cp 255
-    jr nz,.next
-.print
-    ld c,AttrTrackValue
-    call TwoOrThree
-    ld a,'%'
-    jp PutCh

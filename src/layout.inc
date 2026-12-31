@@ -42,6 +42,9 @@ ScopeLastMeterY equ ScopeLowerY+ScopeDualH
 TrackerBands    equ TrackerWaveH/WavePairRows
 ScopeHalfBands  equ ScopeDualH/WavePairRows
 ScopeBands      equ ScopeSingleH/WavePairRows
+LocalSingleY    equ ScopeSingleY+(ScopeSingleH-TrackerWaveH)/2
+LocalUpperY     equ ScopeUpperY+(ScopeDualH-TrackerWaveH)/2
+LocalLowerY     equ ScopeLowerY+(ScopeDualH-TrackerWaveH)/2
 WavePageStep    equ 2  ; текст и его шрифт
     assert WaveColumns == ChannelStep*6 && WideStep == ChannelStep*2
     assert WavePairRows == 2 && WaveBlockBytes == 960
@@ -49,3 +52,5 @@ WavePageStep    equ 2  ; текст и его шрифт
     assert ScopeHalfBands*WavePairRows == ScopeDualH
     assert ScopeSingleH == 2*ScopeDualH && ScopeBands == 2*ScopeHalfBands
     assert ScopeLastMeterY < TextRows && FlagsY < TextRows
+TR_PALETTE equ 13
+LOGO_PALETTE equ TR_PALETTE

@@ -13,10 +13,41 @@ Backend_Detect
     ld (hl),a
     ldir
     call ProbeAY
-    ld a,#23
-    call GS_Command
-    ret c
-    call Gsc_Get
+    xor a
+    ld (GSLastCmd),a
+    ld (GSLogN),a
+    ; Let a busy GS finish its previous command before the first #23.
+    ; Never overwrite a pending command when the wait expires.
+    ld bc,0
+.ready
+    in a,(#bb)
+    ld (GSLogBB),a
+    rrca
+    jr nc,.probe
+    dec bc
+    ld a,b
+    or c
+    jr nz,.ready
+    ld hl,"BS"
+    call GSLogFault
+    or a
+    ret
+.probe
+    xor a
+    ld (GSDeferred),a           ; explicit probe resets flags with #00
+    ; Z-Player 5.1, zplayer51_gs.bin events 20478..20486.
+    ; #00 clears the interface flags without resetting the GS CPU.
+    ; Cold GS may still be testing RAM. Wait for this command only once.
+    ld d,40
+    xor a
+    call GS_LongCommand
+    ccf
+    ret nc
+    call ProbeFlags
+    ret nc
+    call ProbeFlags
+    ret nc
+    call ProbePages
     ret nc
     ld (GS_LastPage),a
     call ProbeMemory
@@ -24,6 +55,8 @@ Backend_Detect
     set 0,(hl)
     ld a,GS_CLASSIC
     ld (GS_Kind),a
+    call GS_Ready
+    ret c
     call Gsc_Detect
     jp nc,ProbeRomVersion
     cp 1
@@ -59,6 +92,66 @@ Backend_Detect
     set 3,(hl)
 .close
     jp Gsc_Close
+ProbeFlags
+    xor a
+    out (#b3),a
+    in a,(#bb)
+    ld (GSLogBB),a
+    rlca
+    jr nc,.flags
+    xor a
+    call GS_Command
+    jr c,.fail
+    in a,(#bb)
+    ld (GSLogBB),a
+    rlca
+    ccf
+    ret c
+.flags
+    ld hl,"FL"
+    call GSLogFault
+.fail
+    or a
+    ret
+; #23 is read-only. Extend WC once without resending the command.
+; Carry set only when the page index was received.
+ProbePages
+    ld a,#23
+    ld d,2
+    call GS_LongCommand
+    jr GS_First.result
+; Classic GS: SC, WC, GD. Only subsequent bytes require WN.
+GS_First
+    call GS_Send
+    jr c,.fail
+    ld bc,0
+    call GS_Command.wait
+    jr nc,.read
+    ld a,(GSLastCmd)
+    cp #20
+    jr z,.three
+    cp #21
+    jr z,.three
+    cp #63
+    jr z,.four
+    cp #64
+    ld a,#41
+    jr nz,.late
+.four
+    ld a,#44
+    jr .late
+.three
+    ld a,#43
+.late
+    ld (GSDeferred),a
+    jr .fail
+.result
+    jr c,.fail
+.read
+    jp GSLogRead
+.fail
+    or a
+    ret
 ; Standard GS ROM banner at #0138. Read "1.05a" via PEEK #17.
 ; #1D/#8B is shared by GS and NeoGS and cannot identify hardware.
 ; Publish only after validating the full reply, including optional suffix.
@@ -66,6 +159,8 @@ ProbeRomVersion
     ld hl,#0138
     ld de,GS_RomText
 .read
+    call GS_Ready
+    jr c,.invalid
     ld a,l
     out (#b3),a
     ld a,#17
@@ -73,7 +168,7 @@ ProbeRomVersion
     jr c,.invalid
     ld a,h
     out (#b3),a
-    call Gsc_Get
+    call GSLogNext
     jr nc,.invalid
     ld (de),a
     inc de
@@ -150,17 +245,20 @@ ProbeMemory
 ; A=#20 или #21 -> CF=1, A:DE число байтов. При тайм-ауте CF=0.
 ; Каждый следующий байт поступает после чтения предыдущего через #B3.
 GS_ReadBytes
-    call GS_Command
-    jr c,.fail
-    call Gsc_Get
+    call GS_First
     ret nc
     ld e,a
-    call Gsc_Get
-    ret nc
+    call GSLogNext
+    jr nc,.two
     ld d,a
-    jp Gsc_Get
-.fail
-    or a
+    call GSLogNext
+    ret c
+    ld a,1
+    jr .late
+.two
+    ld a,2
+.late
+    ld (GSDeferred),a
     ret
 ProbeOK
     jr nc,.no

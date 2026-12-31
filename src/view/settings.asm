@@ -1,4 +1,4 @@
-; Right pane replaces the file list. Only selection and star change on hover.
+; Setup replaces the deck. Only selection and star change on hover.
 ; All strings, colours and key codes are local to the view or come from the API.
 DrawSetup
     ld a,(MenuDirty)
@@ -12,12 +12,12 @@ DrawSetup
     ld (WaveCache),hl
     ld a,#ff
     call Pulse_Theme
-    ld d,FileStartH+1
+    ld d,high TextBase+ThemeY
     ld e,a
     xor a
 .item
     push af
-    ld l,FileX
+    ld l,ThemeX
     ld h,d
     cp e
     ld (hl),' '
@@ -26,13 +26,13 @@ DrawSetup
 .cursor
     ld hl,MenuIndex
     cp (hl)
-    ld a,InkFile
+    ld a,PanelPaper+InkFile
     jr nz,.paint
     ld a,AttrMenuCursor
 .paint
     ld h,d
-    ld l,FileX+TextAttr
-    dup FileWidth
+    ld l,ThemeX+TextAttr
+    dup ThemeWidth
     ld (hl),a
     inc l
     edup
@@ -43,36 +43,39 @@ DrawSetup
     ret
 
 SetupStatic
-    ld h,FileStartH
-    ld b,FileRows
+    xor a
+    call ScopeEdges
+    ld a,192
+    call DriverTiles
+    ld d,high TextBase+7
 .clear
-    ld l,FileX
-    ld a,' '
-    dup FileWidth+1
-    ld (hl),a
-    inc l
-    edup
-    ld l,FileX+TextAttr
-    ld a,InkFile
-    dup FileWidth+1
-    ld (hl),a
-    inc l
-    edup
-    inc h
-    djnz .clear
-    ld de,TextBase+FileY*TextStride+FileX
+    ld e,0
+    ld bc,PanelW*256+AttrPanel
+    call Spaces
+    inc d
+    ld a,d
+    cp high TextBase+TextRows
+    jr c,.clear
+    ld de,TextBase+8*TextStride+ThemeX
+    ld hl,SetupTitle
+    ld c,AttrPanel
+    call PutStr
+    ld e,PanelW-ThemeX-SetupAuthorWidth
+    ld hl,SetupAuthor
+    call PutStr
+    ld de,TextBase+(ThemeY-1)*TextStride+ThemeX
     ld hl,SetupThemes
-    ld c,InkFolder
+    ld c,PanelPaper+InkFolder
     call PutStr
     ld a,#ff
     call Pulse_Theme
 .theme
     inc d
-    ld e,FileX+2
-    ld c,InkFile
+    ld e,ThemeX+2
+    ld c,PanelPaper+InkFile
     push hl
     push bc
-    ld b,FileWidth-2
+    ld b,ThemeWidth-2
     call ShortStr
     pop bc
     pop hl
@@ -81,23 +84,20 @@ SetupStatic
     add hl,de
     pop de
     djnz .theme
-    ; Last free row above the hotkeys. Do not cover a seventh theme.
-    ld a,d
-    cp FileStartH+ThemeMax
-    call c,SetupAY
-    ld de,TextBase+KeysY*TextStride+FileX
+    call SetupAY
+    ld de,TextBase+KeysY*TextStride+KeysX
     ld hl,SetupKeys
-    ld c,InkFolder
+    ld c,PanelPaper+InkFolder
     call PutStr
     inc hl
 .key
     inc d
-    ld e,FileX
-    ld c,InkFolder
+    ld e,KeysX
+    ld c,PanelPaper+InkFolder
     call PutStr
     inc hl
-    ld e,FileX+7
-    ld c,InkFile
+    ld e,KeysX+7
+    ld c,AttrPanel
     call PutStr
     inc hl
     ld a,(hl)
@@ -107,22 +107,22 @@ SetupStatic
 
 ; The final FF value must still be AA for independent AY chips.
 SetupAY
-    ld de,TextBase+(KeysY-1)*TextStride+FileX
-    ld c,InkFolder
+    ld de,TextBase+(ThemeY+ThemeMax+1)*TextStride+ThemeX
+    ld c,PanelPaper+InkFolder
     ld hl,.labels
     call PutStr
-    ld c,InkFile
-    ld e,FileX+3
+    ld c,AttrPanel
+    ld e,ThemeX+3
     ld a,(AYReadback)
     call HexPair
     ld a,(AYReadback+1)
     call HexPair
-    ld e,FileX+11
+    ld e,ThemeX+11
     ld a,(AYReadback+2)
     call HexPair
     ld a,(AYReadback+3)
     call HexPair
-    ld e,FileX+19
+    ld e,ThemeX+19
     ld a,(AYReadback+4)
     jp HexPair
 .labels db "FF:     FE:     FF:",0
@@ -164,6 +164,10 @@ SetupAY
     endif
     db description,0
     endm
+SetupTitle db "PULSE Setup",0
+SetupAuthor db "Orion / Digital Reality ",#7f," 2026",0
+SetupAuthorWidth equ $-SetupAuthor-1
+    assert PanelW-ThemeX-SetupAuthorWidth >= ThemeX+SetupAuthor-SetupTitle
 SetupThemes db "Themes        * active",0
 SetupKeys db "Hotkeys",0
     KeyLabel HK_UP,"Move up"
@@ -182,4 +186,4 @@ SetupKeys db "Hotkeys",0
     KeyLabel HK_PROFILE,"CPU border"
     KeyLabel HK_SETUP,"Setup / close"
     db 0
-    assert KeysY+15 == FileY+FileRows-1
+    assert KeysY+15 < TextRows-1

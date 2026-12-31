@@ -9,14 +9,16 @@ Fields
     UI_FIELD TR_COL+2*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,PauseDesc
     UI_FIELD TR_COL+3*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,StopDesc
     UI_FIELD TR_COL+4*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,NextDesc
+    UI_FIELD TR_COL+5*TR_STEP/4,TR_ROW,4,TR_H,FF_HAND,Bn_Ev,ShuffleDesc
     UI_FIELD DriveX,DriveY,DriveWidth,1,FF_BTN|FF_HAND,Bn_Ev,DriveDesc
     UI_FIELD FilterX,DriveY,FilterWidth,1,FF_BTN|FF_HAND,Bn_Ev,FilterDesc
     UI_FIELD FileX,PathY,PathWidth,1,FF_HAND,Bn_Ev,ParentDesc
     UI_FIELD FileX,FileY,FileWidth,FileRows,FF_HAND,ListEvent,0
-    UI_FIELD ScrollX,FileY,1,FileRows,FF_HAND,BarEvent,0
+    UI_FIELD ScrollX,FileY,ScrollW,FileRows,FF_HAND,BarEvent,0
 DeckField
     UI_FIELD PatternX,DeckY,PatternWidth,DeckHitHeight,FF_HAND,Bn_Ev,DeckDesc
     UI_FIELD SetupX,RangeY,SetupW,1,FF_HAND,Bn_Ev,SetupDesc
+    UI_FIELD low GsInfoAt,TitleY,13,1,FF_HAND,Bn_Ev,DriverDesc
     db FLD_END
     macro UI_BTN descAction,caption
     dw descAction,caption
@@ -25,10 +27,14 @@ DeckField
     endm
 SetupDesc
     UI_BTN OnSetup,0
+DriverDesc
+    UI_BTN OnDriver,0
 PreviousDesc
     UI_BTN OnPrevious,0
 NextDesc
     UI_BTN OnNext,0
+ShuffleDesc
+    UI_BTN OnShuffle,0
 PlayDesc
     UI_BTN OnPlay,0
 PauseDesc
@@ -44,7 +50,7 @@ ParentDesc
 DeckDesc
     UI_BTN OnDeck,0
 FilterText db "  Filter "
-FilterExt db "All","  ",0
+FilterExt db "ALL  ",0
 
 MenuFields
     UI_FIELD 0,0,TextCols,TextRows,0,MenuEvent,0

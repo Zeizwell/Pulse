@@ -11,6 +11,7 @@ HK_DRIVE    equ #23         ; D
 HK_FILTER   equ #2b         ; F
 HK_RESCAN   equ #2d         ; R, отладочная диагностика
 HK_PROFILE  equ #32         ; B — цветовая разметка кадра на бордюре
+HK_GS_LOG   equ #34         ; G — консоль GS
 HK_TRACKER  equ KEY_T
 HK_SCOPE    equ #1b         ; S
 HK_PREVIOUS equ KEY_LEFT

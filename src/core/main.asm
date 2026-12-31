@@ -56,7 +56,32 @@ Interrupt
     xor a
     ld (PendingPage),a
 .noFlip
+    ld a,(GSLogVisible)
+    or a
+    jr z,.normal
+    ld bc,TSCONFIG
+    xor a
+    out (c),a
+    ld a,PAGE_GS_LOG
+    ld bc,VPAGE
+    out (c),a
+    ld (LogOnScreen),a
+    jr .theme
+.normal
+    ld a,(LogOnScreen)
+    or a
+    jr z,.raster
+    xor a
+    ld (LogOnScreen),a
+    ld a,(Scr_Show_Pg)
+    ld bc,VPAGE
+    out (c),a
+    ld a,TSU_SEN|TSU_T1EN
+    ld bc,TSCONFIG
+    out (c),a
+.raster
     call RasterArm
+.theme
     ld a,(ThemePending)
     or a
     call nz,ThemeCommit
@@ -107,6 +132,7 @@ BorderMark
     pop bc
     ret
 
+LogOnScreen db 0
 Present
     ld (PendingPage),a
     ret
@@ -140,12 +166,11 @@ Core_Start
     MAPPAGE 1,PAGE_VIEW
     call ThemeLoad
     di
-    ld hl,TextDMA
-    call set_ports_int
-    call Spr_Pal_Set
-    ld hl,Tr_ColorsDMA
-    call set_ports_int
+    call Set_Palette_Di
+    call dma_wait
     ei
+    ld hl,GSLogInit
+    call Backend_Call
     ld hl,Backend_Detect
     call Backend_Call
     call #4000
@@ -160,10 +185,17 @@ Core_Start
     call FrameWork
     jr .loop
 FrameWork
+    call ScopePrepare
     FRAME_MARK ProfPump
     call PlayerPump
     FRAME_MARK ProfEvents
     call ViewDispatch
+    ld a,(GSLogVisible)
+    or a
+    jr z,.pump
+    ld hl,GSLogLive
+    call Backend_Call
+.pump
     FRAME_MARK ProfPump
     call PlayerPump
     FRAME_MARK ProfIdle
@@ -271,19 +303,22 @@ GetCards
 TextPalette
     ThemeText
     assert $-TextPalette == 32
-TextDMA
-    db high DMASADDRL,low TextPalette,high DMASADDRH,high TextPalette,high DMASADDRX,PAGE_CORE0
-    db high DMADADDRL,(PALET_NUM*32)&255,high DMADADDRH,PALET_NUM>>3,high DMADADDRX,0
+; FT2 Pal_Dma: firstColor in words, DMA destination in bytes.
+    macro PaletteDMA source,pageNum,firstColor
+    db high DMASADDRL,low (source),high DMASADDRH,high (source),high DMASADDRX,pageNum
+    db high DMADADDRL,low (firstColor*2),high DMADADDRH,high (firstColor*2),high DMADADDRX,0
     db high DMALEN,15,high DMANUM,0,high DMACTR,DMA_RAM_CRAM,#ff
-
+    endm
+Set_Palette_Di
+    ld hl,Pal_Dma
+    jp set_ports_int
+Pal_Dma
+    PaletteDMA TextPalette,PAGE_CORE0,PALET_NUM*16
     align 2
 Tr_Colors
     ThemeButtons
     ThemeLogo
     assert $-Tr_Colors == 64
-Tr_ColorsDMA
-    db #1a,low Tr_Colors,#1b,high Tr_Colors,#1c,PAGE_CORE0
-    db #1d,low (11*32),#1e,high (11*32),#1f,0,#26,31,#28,0,#27,#84,#ff
 ; Slots are on the startup page. DMA sees physical RAM regardless of paging.
 ThemeSelect
     ld hl,ThemeCount
@@ -298,16 +333,15 @@ ThemeSelect
     ld a,(ThemeCurrent)
     ret
 ThemeCommit
-    ld (ThemeDMA+3),a
+    ld (ThemeTextDMA+3),a
     xor a
     ld (ThemePending),a
-    ld hl,ThemeDMA
-    jp set_ports_int
-    assert PALET_NUM == 13 && SPR_PAL == 14
-ThemeDMA
-    db #1a,0,#1b,0,#1c,PAGE_CORE2
-    db #1d,low (11*32),#1e,high (11*32),#1f,0
-    db #26,63,#28,0,#27,DMA_RAM_CRAM,#ff
+    ld hl,ThemeTextDMA
+    call set_ports_int
+    jp dma_wait
+    assert PALET_NUM == TR_PALETTE
+ThemeTextDMA
+    PaletteDMA 64,PAGE_CORE2,PALET_NUM*16
 ThemeProgram db 0,"PULSE.SPG",0
 ThemeDir db #10,"PULSE",0
 ThemeFile db 0,"PULSE.INI",0

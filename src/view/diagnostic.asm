@@ -23,12 +23,7 @@ DiagOpen
     ld (DiagActive),a
     ld a,(BackPage)
     SETPAGE3 a
-    xor a
-    ld hl,TextBase
-    ld de,TextBase+1
-    ld bc,TextBytes-1
-    ld (hl),a
-    ldir
+    call ClearTextPage
     ld hl,Logo
     ld de,DiagLogoAt
     ld c,InkDiagAccent

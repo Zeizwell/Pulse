@@ -28,6 +28,9 @@ UiInit
 UiEvents
     ld hl,0
     ld (Action),hl
+    ld a,(GSLogVisible)
+    or a
+    ret nz
     call Pulse_Events
     ld a,(MenuKind)
     or a
@@ -78,6 +81,9 @@ OnStop
     jr Enqueue
 OnSetup
     ld hl,SetupOpen
+    jr Enqueue
+OnDriver
+    ld hl,DriverToggle
     jr Enqueue
 OnDrive
     ld hl,Drive
@@ -176,7 +182,7 @@ Controls
     ld hl,Filters
     add hl,de
     ld de,FilterExt
-    ld bc,3
+    ld bc,4
     ldir
     call Tr_Update
     ld ix,Fields

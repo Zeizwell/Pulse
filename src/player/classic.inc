@@ -70,6 +70,14 @@ ClassicQuery
     ld a,(Request)
     cp 4
     jp z,ClassicVoices
+    cp Q_MOD_NOTES
+    jp z,GS_CheckNotes
+    cp Q_MOD_VOLUMES
+    jp z,GS_CheckVolumes
+    cp Q_MOD_SPEED
+    jp z,ClassicSpeed
+    cp Q_MOD_TEMPO
+    jp z,ClassicTempo
     ld a,(ClassicPage)
     or a
     jr z,.unsupported
@@ -102,6 +110,11 @@ ClassicQuery
     ld hl,#8000
     ld de,Reply+7
     ld bc,20
+    ldir
+    ; MOD title ends at +26. Keep the NUL and use the spare tail for 50 Hz ticks.
+    ld hl,ModFrames
+    ld de,Reply+32
+    ld bc,3
     ldir
     ld a,36
     jr ClassicDone
@@ -195,9 +208,6 @@ ClassicVoices
     ld a,30
     jp ClassicDone
 .playing
-    call GS_Position
-    or a
-    ret nz
     ld a,1
     ld (Reply+1),a
     ld hl,(RowOrder)
@@ -210,32 +220,66 @@ ClassicVoices
     ld (Reply+4),a
     ld a,l
     ld (Reply+5),a
-    ld hl,Reply+6
-    ld a,#63
-    call .four
-    ret nz
-    ld hl,Reply+7
-    ld a,#64
-    call .four
-    ret nz
+    ld hl,GSChannelsCache
+    ld de,Reply+6
+    ld bc,8
+    ldir
     ld a,30
     jp ClassicDone
-.four
-    call GS_Command
-    ret c
-    ld d,4
-.next
-    call Gsc_Get
+
+ClassicSpeed
+    call GS_CheckSpeed
+    jr ClassicTimingReply
+ClassicTempo
+    call GS_CheckTempo
+ClassicTimingReply
+    jp c,GS_Command.timeout
+    or a
+    jp z,ClassicInvalid
+    ld (Reply+1),a
+    ld a,2
+    jp ClassicDone
+
+GSChannelsCache ds 8,0
+GS_CheckNotes
+    ld hl,GSChannelsCache
+    ld a,#63
+    jr GS_ReadChannels
+GS_CheckVolumes
+    ld hl,GSChannelsCache+1
+    ld a,#64
+GS_ReadChannels
+    push hl
+    ld hl,Reply+1
+    call GS_First
     jr nc,.timeout
+    ld d,4
+    jr .store
+.next
+    call GSLogNext
+    jr c,.store
+    ld a,d
+    ld (GSDeferred),a
+    jr .timeout
+.store
     and #7f                     ; bit 7 marks an unchanged channel
     ld (hl),a
     inc hl
-    inc hl
     dec d
     jr nz,.next
-    xor a
-    ret
+    ; Publish only complete samples. A missing byte leaves the other query intact.
+    pop de
+    ld hl,Reply+1
+    ld b,4
+.copy
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    inc de
+    djnz .copy
+    ld a,5
+    jp ClassicDone
 .timeout
-    ld a,ERR_TIMEOUT
-    or a
-    ret
+    pop hl
+    jp GS_Command.timeout

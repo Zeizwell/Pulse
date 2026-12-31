@@ -1,6 +1,7 @@
 build/
 /Pulse/
 /Music/
+/xpeccy-plus-*-win-x64/
 drivers/fat32/build/
 *.lst
 *.sym

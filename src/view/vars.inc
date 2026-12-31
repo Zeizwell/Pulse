@@ -8,9 +8,7 @@ ListDirty db 1
 OldSelection dw 0
 ParentDouble db 0
 FieldRect db 0,0,PanelWidth,1
-ParamsRect db low ParamsAt,high ParamsAt,PanelWidth,1+(high SpeedLabelAt)-(high ParamsAt)
-Pending ds 62,0
-    db 0
+ParamsRect db low ParamsAt,high ParamsAt,PanelWidth,1+(high ChannelsLabelAt)-(high ParamsAt)
 Error db 0
 Scan dw 0
 ListTop dw 0
@@ -27,6 +25,7 @@ DiagActive db 0
 TimelineVisible db 1
 TimelineDirty db 1
 LiveRow dw 0
+SndAY ds AyRegs-AyData+14,0
 LastTime dw 0
 ClockLeft db 0
 ProgressLeft ds 3,0
@@ -68,11 +67,11 @@ PathText ds 256,0
 BandInput ds BandInputSize,0
     assert low BandInput == 0
     align 256
-BandPeak ds BandX+BandCount,0
+BandPeak ds BandInputSize,0
     align 256
-BandState ds BandX+BandCount,0
+BandState ds BandInputSize,0
     align 256
-BandDelay ds BandX+BandCount,0
+BandDelay ds BandInputSize,0
     assert BandPeak == BandInput+256 && BandState == BandPeak+256
     assert BandDelay == BandState+256
 BandColors db InkBandPeak,InkBandHigh,InkBandMid,InkBandLow
@@ -88,16 +87,18 @@ WaveRow db 0
 WaveRebuild db 0
     align 2
 WaveCodes ds FilePairCells
+Pending ds 63,0
 PathPart ds 64,0
 DeckState db #ff
 LogoRect db PanelX,high TitleLine,TextCols,TitleRows
 PanelRect db PanelX,high TrackLine,PanelW,PanelH
 HeaderRect db PatternX,high DeckAt,PatternWidth,1
-DeckRect db PatternX,high PatternAt,PatternWidth,FlagsY-PatternY+1
+DeckRect db PatternX,high PatternAt,PatternWidth,BandY-PatternY
 HistoryColors
     db AttrRowNumber,AttrRowNumber
     dup 6
     db InkHistory,AttrNote,AttrNote,AttrNote,InkHistory,AttrChannelData,AttrChannelData,AttrChannelData,AttrChannelData,InkHistory
     edup
+GSTicks ds 4,0
 GSPollFrame db 0
 GSLastPosition ds 4,0

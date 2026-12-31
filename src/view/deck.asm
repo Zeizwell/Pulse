@@ -20,12 +20,12 @@ TitleY equ 1
 TitleRows equ 3
 TitleLine equ TextBase+TitleY*TextStride
 PanelGapX equ 2
-PanelGapY equ 3
+PanelGapY equ PanelGapX
 HeaderPad equ CellHeight/2-1
 HeaderTop equ TitleY*CellHeight-HeaderPad
 HeaderEnd equ (TitleY+TitleRows)*CellHeight+HeaderPad
 LogoBlankTop equ 3
-LOGO_X equ PanelX*4+(PanelW*4-LogoWidth)/2
+LOGO_X equ PanelX*4
 LOGO_Y equ (HeaderTop+HeaderEnd-LogoHeight-LogoBlankTop)/2
 PathY equ TitleY+TitleRows+1
 DriveY equ PathY+2
@@ -44,31 +44,35 @@ PanelWidth equ PanelW-2*PanelPad
 TrackAt equ TrackLine+TextStride+PanelPad
 StateAt equ TrackAt+PanelWidth-1
 SongValueAt equ TrackAt+6
-SongWidth equ StateAt-SongValueAt-1
+SongWidth equ StateAt-SongValueAt
 InfoAt equ TrackAt+TextStride
 InfoValueAt equ InfoAt+(SongValueAt-TrackAt)
-InfoWidth equ SongWidth
+InfoWidth equ SongWidth+1
 ParamsAt equ InfoAt+2*TextStride
 HexWidth equ 2
 OrderWidth equ HexWidth*2+1
 ClockWidth equ 5               ; ММ:СС
 TimeWidth equ ClockWidth*2+1
 ParamPad equ 9
+GSLenAt equ ParamsAt+16
+GSLenValueAt equ GSLenAt+5
 OrderValueAt equ ParamsAt+ParamPad
 PatternLabelAt equ ParamsAt+TextStride
 PatternValueAt equ PatternLabelAt+ParamPad
 SpeedLabelAt equ PatternLabelAt+TextStride
 SpeedValueAt equ SpeedLabelAt+ParamPad
-TimeAt equ SpeedLabelAt+PanelWidth-TimeWidth
-TimeLabelAt equ TimeAt-6
-ProgressAt equ OrderValueAt+OrderWidth+2
+ChannelsLabelAt equ SpeedLabelAt+TextStride
+ChannelsValueAt equ ChannelsLabelAt+ParamPad
+TimeAt equ TitleLine+2*TextStride+PanelW-PanelPad-TimeWidth
+    assert LOGO_X+2*(LogoPadLeft+LogoWordBytes) <= TR_X
+ProgressAt equ TitleLine+TR_COL
 ProgressWidth equ PanelW-PanelPad-(low ProgressAt)
     assert high TrackAt > high TrackLine
     assert high ProgressAt < high (TextBase+TR_ROW*TextStride)
     assert low (SpeedValueAt+HexWidth) < TR_COL
-    assert low TimeLabelAt >= TR_COL+(TR_COUNT-1)*TR_STEP/4+4
+    assert low TimeAt >= TR_COL+(TR_COUNT-1)*TR_STEP/4+4
     assert low (TimeAt+TimeWidth) == PanelW-PanelPad
-ErrorAt equ TrackLine+PanelH*TextStride+2
+ErrorAt equ TextBase+18*TextStride+4
 DeckHitHeight equ FlagsY-DeckY+1
 
 ; Паттерн. Перемещаем только символы истории, цвета задаются в TrackerInit.
@@ -105,6 +109,7 @@ ShiftWords equ (PatternX+PatternWidth+1)/2
     assert ShiftWords*2 <= FileX
     assert FirstNoteAt+5*ChannelStep+8+1 == CurrentAt+PatternWidth
 ScrollX equ FileX+FileWidth
+ScrollW equ 2
 DriveX equ FileX
 DriveWidth equ 9
 FilterX equ DriveX+DriveWidth+1
@@ -119,13 +124,16 @@ SetupX equ FileX+FileWidth-SetupW
 SetupAt equ TextBase+RangeY*TextStride+SetupX
 RangeWidth equ SetupX-PathTextX
 SetupKind equ 3
-ThemeY equ FileY+1
-KeysY equ ThemeY+ThemeMax
+ThemeX equ 3
+ThemeY equ 13
+ThemeWidth equ 28
+KeysX equ 35
+KeysY equ ThemeY-1
 RangeAt equ TextBase+RangeY*TextStride+PathTextX
 MenuAt equ TextBase+MenuY*TextStride+FileX
     assert FileRows >= FMT_LAST+1
     assert FileY+FileRows <= RangeY
-    assert ScrollX < TextCols
+    assert ScrollX+ScrollW < TextCols
     assert PanelPad+PanelWidth <= FilePanelX
 ; В обоих макетах панель каналов занимает строки 13..30 включительно.
 ; Нижний анализатор из макета начинается на y=496/16. Справа остаётся каталог.

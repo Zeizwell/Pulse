@@ -1,26 +1,109 @@
 ; Страница вида хранит только показанные строки. Портов AY здесь нет.
+CanScope
+    ld a,(Format)
+    cp FMT_PT3
+    ret z
+    cp FMT_PT2
+    jr c,.no
+    cp FMT_SNDH
+    jr nc,.no
+    xor a
+    ret
+.no
+    ld a,1
+    or a
+    ret
+AyDeckMode db 1
 SelectTracker
+    call CanScope
+    jp nz,DeckIgnored
     ld a,1
     jr SetDeck
 SelectScope
+    call CanScope
+    jp nz,DeckIgnored
     xor a
 SetDeck
+    ld (AyDeckMode),a
     ld (DeckMode),a
-    ld a,1
-    ld (DeckDirty),a
-    ld (HeaderDirty),a
+    call TrackRedraw
     xor a
     ret
 
 ; Клик по паттерну или волнам. Горячие клавиши T и S выбирают вид явно.
+ModPage db 0
+ModPageDirty db 0
+TrackerPage db 0
 ToggleDeck
+    ld a,(DriverActive)
+    or a
+    jp nz,DriverClick
+    ld a,(Format)
+    cp FMT_XM
+    jr z,TrackerPageClick
+    cp FMT_S3M
+    jr z,TrackerPageClick
+    cp FMT_MOD
+    jr nz,.toggle
+    ld hl,(SV_MOUSE_COL)
+    ld a,h
+    sub 27
+    cp 8
+    jp nc,DeckIgnored
+    ld a,l
+    sub PatternX
+    cp PatternWidth
+    jp nc,DeckIgnored
+    ld a,(ModPage)
+    xor 16
+    ld (ModPage),a
+    ld a,1
+    ld (ModPageDirty),a
+    jr DeckIgnored
+.toggle
+    call CanScope
+    jp nz,DeckIgnored
     ld a,(DeckMode)
     xor 1
     jr SetDeck
 
+DeckIgnored
+    xor a
+    ret
+
+TrackerPageClick
+    ld a,(SV_MOUSE_ROW)
+    cp TrackerHeaderY
+    jr nz,DeckIgnored
+    SETPAGE2 PAGE_VIEW_LUT
+    ld a,(GSChannels)
+    ld e,a
+    RESTPAGE2
+    ld a,e
+    cp TrackerPageWidth+1
+    jr c,DeckIgnored
+    ld a,(TrackerPage)
+    xor TrackerPageWidth
+    ld (TrackerPage),a
+    ld a,1
+    ld (DeckDirty),a
+    jr DeckIgnored
+
 ; Координаты волн RP рисует DrawScopes. Здесь только названия
 ; каналов и доступные уровни из SDK. Шрифт и регистры чипа не трогаем.
 DrawDeck
+    call CanScope
+    ld a,1
+    jr nz,.mode
+    ld a,(AyDeckMode)
+.mode
+    ld hl,DeckMode
+    cp (hl)
+    jr z,.state
+    ld (hl),a
+    ld a,1
+    ld (DeckDirty),a
+.state
     ld a,(PlayState)
     ld hl,DeckState
     cp (hl)
@@ -41,9 +124,17 @@ DrawDeck
 .check
     ld a,(DeckDirty)
     or a
+    jr nz,.redraw
+    ld a,(ModPageDirty)
+    or a
     ret z
+    jp ModPageDraw
+.redraw
     xor a
+    ld (ModPageDirty),a
     ld (DeckDirty),a
+    ld (GSValid),a
+    ld (GSHistory),a
     ld (DeckSerial),a
     ld (DeckSerial+1),a
     ld hl,MeterCache
@@ -51,6 +142,7 @@ DrawDeck
     ld bc,11
     ld (hl),#ff
     ldir
+    call DeckBevels
     call SpectrumClear
     ld hl,HeaderRect
     call Pulse_Rect
@@ -68,10 +160,17 @@ DrawDeck
     cp PS_LOADING
     jr z,.empty
     ld a,(Format)
+    cp FMT_SNDH
+    jr nz,.module
+    ld a,3
+    jr .channels
+.module
     cp FMT_MOD
     jr c,.ay
     cp FMT_PT2
-    jr c,.empty
+    jr nc,.ay
+    call TrackerMeterInit
+    jr .empty
 .ay
     ; Ширина колонок задаётся модулем, в том числе для обычного PT3 на TS.
     call Pulse_Track
@@ -172,12 +271,19 @@ ChannelNames
 
 ; Атрибуты истории и пробелы между полями неизменны до смены вида.
 TrackerInit
-    ld de,PatternAt+TextAttr
-    ld a,PatternRows
-.tint
     ld hl,HistoryColors
+TrackerPaint
+    ld de,PatternAt+TextAttr
+    ld a,(Format)
+    cp FMT_MOD
+    ld a,PatternRows
+    jr nz,.tint
+    ld a,12
+.tint
+    push hl
     ld bc,PatternWidth
     ldir
+    pop hl
     inc d
     ld e,TextAttr+PatternX
     dec a
@@ -210,12 +316,7 @@ DeckRow
     ret z
     ld (DeckSerial),de
     push ix
-    ld a,(BackPage)
-    ld (TrackerShift+5),a
-    ld (TrackerShift+11),a
-    ld hl,TrackerShift
-    call set_ports
-    call dma_wait
+    call ShiftHistory
     ld de,CurrentAt
     ld h,high Hex_T
     ; При раздельном ходе 02TS номер берём у чипа, начавшего строку.
@@ -231,6 +332,7 @@ DeckRow
     inc h
     ld a,(hl)
     ld (de),a
+.cells
     ld a,(DeckChannels)
     ld b,a
     cp 3
@@ -303,3 +405,21 @@ DeckRow
     endif
     edup
     jr .advance
+
+ShiftHistory
+    ld a,1
+ShiftLines
+    ld c,HistoryRows
+ShiftCount
+    ld b,a
+    add a,PatternY
+    ld (TrackerShift+3),a
+    ld a,c
+    sub b
+    ld (TrackerShift+15),a
+    ld a,(BackPage)
+    ld (TrackerShift+5),a
+    ld (TrackerShift+11),a
+    ld hl,TrackerShift
+    call set_ports
+    jp dma_wait

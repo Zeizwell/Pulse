@@ -83,7 +83,9 @@ EventNote equ 5 ; #ff if no note
 EventCodes equ 6 ; up to 19 codes
 EventOffsets equ 25 ; 19 LE16 offsets from AyModule
 GS_RomText equ AyEvents+6*AyEventSize ; ASCIIZ 1.05a, empty if unknown. Independent of Trinity GS_Ver.
-SharedEnd equ GS_RomText+6
+GSLastCmd equ GS_RomText+6
+GSTimeoutCmd equ GSLastCmd+1
+SharedEnd equ GSTimeoutCmd+1
 ; Номера раскладок API Pulse_Fonts. Ноль отключает растровые подмены.
 FontTracker3 equ 1
 FontTracker6 equ 2
@@ -93,6 +95,7 @@ FontFirst equ #80
 ScopeValid equ SHARED+#5ff
 ScopeEnd equ ScopeValid+1
 AyAuthor equ ScopeValid-33 ; 32 символа автора + нуль, вне снимков строк
+GSLogVisible equ AyAuthor-1
 VIEW_INIT equ #4000
 VIEW_TICK equ #4003
 VIEW_LEAVE equ #4006

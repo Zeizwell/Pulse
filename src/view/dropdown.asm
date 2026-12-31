@@ -16,19 +16,18 @@ Drive
     ld a,(DriveNo)
     jr MenuOpen
 FilterMenu
-    ld a,2
-    ld (MenuKind),a
-    call MenuEdges
-    ld a,FilterMenuX
-    ld (MenuX),a
-    ld a,FMT_LAST+1
-    ld (MenuCount),a
     ld a,(Filter)
-    jr MenuOpen
+    inc a
+    cp 3
+    jr c,.set
+    xor a
+.set
+    ld (Filter),a
+    jp Reindex
 SetupOpen
     ld a,SetupKind
     ld (MenuKind),a
-    ld a,FileX
+    ld a,ThemeX
     ld (MenuX),a
     ld a,#ff
     call Pulse_Theme
@@ -117,7 +116,7 @@ MenuHit
     ld a,(MenuKind)
     cp SetupKind
     jr nz,.hit
-    ld bc,FileWidth*256+ThemeY
+    ld bc,ThemeWidth*256+ThemeY
 .hit
     ld a,(SV_MOUSE_COL)
     ld hl,MenuX
@@ -174,19 +173,8 @@ MenuPick
     ld (MenuDirty),a
     jp Render
 .dropdown
-    cp 1
     ld a,(MenuIndex)
-    jr nz,.filter
     call SelectDrive
-    jr .done
-.filter
-    ld hl,Filter
-    cp (hl)
-    jr z,MenuCancel
-    ld (hl),a
-    call Reindex
-    xor a
-.done
     ld (Error),a
     ld a,1
     ld (HeaderDirty),a
@@ -201,6 +189,7 @@ MenuCancel
     ld a,(MenuKind)
     cp SetupKind
     jr nz,.dropdown
+    call SetupLeave
     xor a
     ld (MenuKind),a
     ld hl,Fields
@@ -221,13 +210,26 @@ MenuDrive
     ld a,(MenuKind)
     cp 1
     jr z,MenuCancel
+    cp SetupKind
+    call z,SetupLeave
     call Drive
     jr MenuRepaint
 MenuFilter
     ld a,(MenuKind)
-    cp 2
-    jr z,MenuCancel
+    cp SetupKind
+    call z,SetupLeave
+    xor a
+    ld (MenuKind),a
+    ld (MenuCopy),a
+    call MenuEdges
+    ld hl,Fields
+    call Pulse_Fields
     call FilterMenu
+    jp Render
+SetupLeave
+    ld a,64
+    call DriverTiles
+    jp TrackRedraw
 ; Список в скрытой странице заново закрывает весь след окна.
 MenuRepaint
     ld a,1
@@ -307,11 +309,6 @@ DrawMenu
     edup
     pop af
     push af
-    ld l,a
-    ld a,(MenuKind)
-    cp 1
-    ld a,l
-    jr nz,.filter
     ld hl,DriveNo
     cp (hl)
     push af
@@ -326,20 +323,6 @@ DrawMenu
     inc hl
     ld h,(hl)
     ld l,a
-    jr .label
-.filter
-    ld hl,Filter
-    cp (hl)
-    push af
-    add a,a
-    add a,a
-    ld hl,Filters
-    push bc
-    ld b,0
-    ld c,a
-    add hl,bc
-    pop bc
-.label
     pop af
     ld a,' '
     jr nz,.text

@@ -1,4 +1,5 @@
 // Minimal RP-AY port model. Check the packet bytes produced by Z80, including the tail.
+static byte sndTestFrame=50,sndTestVolume=9;
 static int sndActive,sndN,sndIndex,sndOffset,sndSlots,sndState,sndFault;
 static byte sndPacket[520],sndReply[514],sndSong;
 static void sndPort(byte v){
@@ -19,7 +20,7 @@ static void sndPort(byte v){
             REQUIRE(!sndSlots);
             sndOffset=0;sndSlots=1;sndReply[2]=1;
         }else{
-            REQUIRE(sndSlots==1&&!memcmp(p+3,"STAT",4)&&p[7]==32);
+            REQUIRE(sndSlots==1&&!memcmp(p+3,"STAT",4)&&p[7]==48);
             if(sndFault!=1)sndReply[2]=sndSlots=2;
         }
         break;
@@ -37,9 +38,9 @@ static void sndPort(byte v){
         else {REQUIRE(p[4]==3);sndState=1+p[7];}
         break;
     case 0x82:
-        REQUIRE(sndN==10&&p[3]==2&&p[8]==32&&sndSlots==2);
-        sndReply[0]=sndFault==3?31:32;sndReply[2]=50;sndReply[6]=200;
-        sndReply[10]=sndSong;sndReply[11]=3;sndReply[14]=0x10;sndReply[15]=0x27;break;
+        REQUIRE(sndN==10&&p[3]==2&&p[8]==48&&sndSlots==2);
+        sndReply[0]=sndFault==3?31:48;sndReply[2]=sndTestFrame;sndReply[6]=200;
+        sndReply[10]=sndSong;sndReply[11]=3;sndReply[14]=0x10;sndReply[15]=0x27;sndReply[34]=0xab;sndReply[42]=sndTestVolume;sndReply[48]=89;sndReply[49]=77;break;
     case 0xa1:
         sndReply[0]=(byte)sprintf((char*)sndReply+2,"player: open 3 ms\nArtist - Track, song %d of 3\n",sndSong);
         if(sndFault==4){sndReply[0]=1;sndReply[1]=2;}

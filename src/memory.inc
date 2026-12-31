@@ -3,10 +3,14 @@ PAGE_CORE1  equ #01
 PAGE_CORE2  equ #02
 PAGE_CORE3  equ #03
 PAGE_VIEW   equ #04
+PAGE_DRIVER equ #06
+PAGE_MEANDR equ #07
 PAGE_VIEW_LUT equ #1b   ; #05 занят резидентом загрузчика SPG
 PAGE_MENU_BACK equ #1c
 PAGE_SPECTRUM equ #1d   ; периоды AY, отдельно от шрифтов и музыки
 PAGE_SPRITE equ #08
+PAGE_GS_LOG equ #0e
+PAGE_GS_LOG_FONT equ PAGE_GS_LOG ^ 1
 PAGE_TEXT   equ #10
 PAGE_FONT   equ #11
 PAGE_TEXT_B equ #12
@@ -33,12 +37,16 @@ PAGE_PANELS equ #20
 PAGE_AY equ #21
 PAGE_MUSIC equ #22
     assert PAGE_AY+2 < PAGE_END
-PAGE_END equ #C0
+PAGE_NOISE equ #B7
+PAGE_END equ PAGE_NOISE
+    assert PAGE_NOISE+9 == #C0
 ; Directory descriptors: four pages, 4096 x 4 bytes each. Names grow on demand.
 PAGE_DIR_INDEX equ #58
 PAGE_DIR_FILTER equ PAGE_DIR_INDEX+4
 PAGE_DIR_NAMES equ PAGE_DIR_FILTER+2
-    assert PAGE_DIR_NAMES < PAGE_END
+DIR_NAME_PAGES equ 32          ; 512 KiB, packed variable-length names
+PAGE_DIR_END equ PAGE_DIR_NAMES+DIR_NAME_PAGES
+    assert PAGE_DIR_END <= PAGE_NOISE
 STACK_TOP equ #4000
 CACHE_WIN equ 3
     assert PAGE_FONT == (PAGE_TEXT ^ 1)

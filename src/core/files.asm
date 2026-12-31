@@ -292,6 +292,9 @@ StartLoad16
     rl d
     inc de
     ld (PagesLeft),de
+    ld hl,0
+    ld (Loaded),hl
+    ld (Loaded+2),hl
 .read
     ld a,(ReadPage)
     SETPAGE3 a
@@ -330,7 +333,24 @@ StartLoad16
     ld hl,(PagesLeft)
     ld a,h
     or l
-    jr nz,.read
+    jr z,.finish
+    ld a,(AsyncLoad)
+    or a
+    jr z,.read
+    ld hl,Loaded+1
+    ld a,(hl)
+    add a,#40
+    ld (hl),a
+    inc hl
+    jr nc,.yield
+    inc (hl)
+.yield
+    ld a,PS_LOADING
+    ld (PlayState),a
+    jp PollLoad.ok
+.finish
+    xor a
+    ld (PlayState),a
     ld hl,Backend_Load
     call Backend_Call
     or a
@@ -348,6 +368,8 @@ StartLoad16
     ld a,ERR_DISK
 .fail
     push af
+    xor a
+    ld (PlayState),a
     ld a,(StreamOpen)
     or a
     ld hl,StreamAbort

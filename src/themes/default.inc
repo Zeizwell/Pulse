@@ -2,43 +2,43 @@
 ; Меняйте атрибут группы здесь. Совпадение цветов не связывает группы.
 
 ; Информация о железе
-; Cleared text memory has paper 0, including the spaces between widgets.
-PanelPaper      equ #00
-InsetPaper      equ #10
-AttrPanel       equ PanelPaper + #06    ; заливка
-    assert PanelPaper == 0
+; Paper 1 also fills the spaces between widgets.
+PanelPaper      equ #10
+InsetPaper      equ #00
+AttrPanel       equ PanelPaper + #03    ; заливка
+    assert PanelPaper == #10
 InkTitleLabel   equ AttrPanel    ; GS:, RAM:, Chip:
 InkTitleInfo    equ PanelPaper + #0f    ; карта, объём с KB, чипы вместе с FX
 
 ; Панель трека
 AttrTrackValue  equ InsetPaper + #0f    ; название, время и все значения параметров
 AttrState       equ InsetPaper + #07    ; ожидание и загрузка
-AttrTransport   equ PanelPaper + #0c    ; пауза и остановка
+AttrTransport   equ #0c                 ; пауза и остановка в поле Song
 AttrTrackLabel  equ AttrPanel    ; подписи параметров
 InkProgress     equ PanelPaper + #0b
-InkRemaining    equ PanelPaper + #03
+InkRemaining    equ PanelPaper + #02
 InkError        equ InsetPaper + #0e
 
 ; Каталог и выпадающие списки
-AttrPath        equ InsetPaper + #06
+AttrPath        equ InsetPaper + #03
 InkFile         equ InsetPaper + #08 ; bright text, including extension
 InkFolder       equ InsetPaper + #0f
 InkFileCount    equ AttrPanel
-AttrSelection   equ #c1
-AttrMenuItem    equ #26
-AttrMenuCursor  equ #c1
-AttrScrollTrack equ InsetPaper + #02
-AttrScrollThumb equ #51
+AttrSelection   equ #c0
+AttrMenuItem    equ #43
+AttrMenuCursor  equ #c0
+AttrScrollTrack equ #45
+AttrScrollThumb equ #50
 
 ; Кнопки диска и фильтра, вкладки вида
 AttrButton      equ AttrPanel
 AttrHover       equ PanelPaper + #07
-AttrPressed     equ #c1
+AttrPressed     equ #c0
 AttrTab         equ AttrPanel
 AttrActive      equ PanelPaper + #0b
 
 ; Паттерн и подписи каналов
-AttrRowNumber   equ InsetPaper + #04
+AttrRowNumber   equ InsetPaper + #06
 InkHistory      equ InsetPaper + #05
 AttrNote        equ InsetPaper + #07
 AttrChannelData equ InsetPaper + #0f    ; сэмпл, огибающая, орнамент и громкость
@@ -48,22 +48,22 @@ InkChannelName  equ PanelPaper + #0f
 InkMeterOn      equ InsetPaper + #0b
 InkMeterHigh    equ InsetPaper + #0d
 InkMeterPeak    equ InsetPaper + #0e
-InkMeterOff     equ InsetPaper + #03
+InkMeterOff     equ InsetPaper + #02
 InkFlagOn       equ PanelPaper + #0b
-InkFlagOff      equ PanelPaper + #03
+InkFlagOff      equ PanelPaper + #02
 InkBandLow      equ InsetPaper + #0f
 InkBandMid      equ InsetPaper + #0a
 InkBandHigh     equ InsetPaper + #0b
 InkBandPeak     equ InsetPaper + #0d
 
 ; Диагностика
-InkDiagLabel    equ #05
-InkDiagText     equ #06
-InkDiagValue    equ #07
-InkDiagAccent   equ #0f
+InkDiagLabel    equ #15
+InkDiagText     equ #13
+InkDiagValue    equ #17
+InkDiagAccent   equ #1f
 
 ; Профилировщик. Младшая тетрада — цвет из ThemeText.
-ProfIdle        equ #0
+ProfIdle        equ #1
 ProfAY          equ #e
 ProfInput       equ #d
 ProfPump        equ #b
@@ -72,21 +72,18 @@ ProfCopy        equ #5
 ProfFiles       equ #c
 ProfSpectrum    equ #f
 ProfLevels      equ #a
-ProfPattern     equ #6
-ProfMenu        equ #4
+ProfPattern     equ #3
+ProfMenu        equ #6
 
 ; RGB555 TS-Conf. Без ШИМ: по каждому каналу только 0, 8, 16, 24. Нулевой пиксель спрайта прозрачен.
-; Индексы в ThemeButtons, продублированные для двух пикселей 4bpp.
-EdgeLight equ #66
-EdgeShade equ #11
-EdgeInset equ #55
-ChannelDivider equ #44      ; B4, один цвет разделителей на общей плитке
-PanelGapInk equ #22    ; B2 — подложка в зазорах между плитками
-PanelLight equ #55
-PanelShadow equ #11
-PanelInset equ #66
+; Shared pairs. T9 is opaque black on T1.
+ChannelDivider equ #11
+PanelGapInk equ #44
+PanelLight equ #22
+PanelShadow equ #99
+PanelInset equ #22
     macro ThemeButtons
-    dw #0000,#2108,#0000,#2108,#2108,#6318,#6318,#4210
+    dw #0000,#2108,#0000,#0008,#2108,#6318,#6318,#4210
     dw #6318,#6318,#0100,#0108,#0208,#0210,#2308,#4310
     endm
     macro ThemeLogo
@@ -94,10 +91,10 @@ PanelInset equ #66
     dw #2318,#4318,#6318,#2300,#6000,#6300,#0300,#0318
     endm
 ThemeWell equ #0000
-ThemePanel equ #4210
+ThemePanel equ #2108
     macro ThemeText
-    dw ThemePanel,ThemeWell,#2108,#2108,#4210,#4210,#6318,#6318
-    dw #6318,#0108,#0208,#2308,#6208,#6300,#6000,#2318
+    dw ThemeWell,ThemePanel,#4210,#6318,#0008,#4218,#2110,#4318
+    dw #6310,#0000,#0208,#2308,#6208,#6300,#6000,#2318
     endm
     macro ThemePointer
         dw 0                        ; #0 прозрачный
