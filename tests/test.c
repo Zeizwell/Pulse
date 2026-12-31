@@ -2721,8 +2721,15 @@ int main(int argc,char **argv){
     press(0x44);
     REQUIRE(!memcmp(mem[front]+12*256+3,"Themes",6));
     REQUIRE(!memcmp(mem[front]+12*256+35,"Hotkeys",7));
-    REQUIRE(!memcmp(mem[front]+21*256+3,"FF:55AA FE:AA55 FF:AA",21));
+    REQUIRE(!memcmp(mem[front]+21*256+3,"Supported formats",17));
+    static const char *formats[]={
+        "AY/YM  PT1 PT2 PT3 FTC STC", "       ASC AS0 STP SQT PSC",
+        "       PSM FXM VTX YM PSG", "GS     MOD", "RP-GS  XM S3M", "RP-AY  SNDH    "
+    };
+    for(int i=0;i<6;i++)
+        REQUIRE(!memcmp(mem[front]+(22+i)*256+3,formats[i],strlen(formats[i])));
     REQUIRE(!memcmp(mem[front]+27*256+42,"Setup / close",13));
+    REQUIRE(!memcmp(mem[front]+8*256+3,"PULSE 0.1.0-beta.1",18));
     REQUIRE(!memcmp(mem[front]+8*256+31,"Orion / Digital Reality \x7f 2026",30));
     REQUIRE(!memcmp(mem[front]+11*256+66,"demo",4));
     press(0x76);

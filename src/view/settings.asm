@@ -84,19 +84,25 @@ SetupStatic
     add hl,de
     pop de
     djnz .theme
-    call SetupAY
+    ld de,TextBase+FormatsY*TextStride+ThemeX
+    ld hl,SetupFormats
+    call .list
     ld de,TextBase+KeysY*TextStride+KeysX
     ld hl,SetupKeys
+.list
+    ld b,e
     ld c,PanelPaper+InkFolder
     call PutStr
     inc hl
 .key
     inc d
-    ld e,KeysX
+    ld e,b
     ld c,PanelPaper+InkFolder
     call PutStr
     inc hl
-    ld e,KeysX+7
+    ld a,b
+    add a,7
+    ld e,a
     ld c,AttrPanel
     call PutStr
     inc hl
@@ -105,27 +111,17 @@ SetupStatic
     jr nz,.key
     ret
 
-; The final FF value must still be AA for independent AY chips.
-SetupAY
-    ld de,TextBase+(ThemeY+ThemeMax+1)*TextStride+ThemeX
-    ld c,PanelPaper+InkFolder
-    ld hl,.labels
-    call PutStr
-    ld c,AttrPanel
-    ld e,ThemeX+3
-    ld a,(AYReadback)
-    call HexPair
-    ld a,(AYReadback+1)
-    call HexPair
-    ld e,ThemeX+11
-    ld a,(AYReadback+2)
-    call HexPair
-    ld a,(AYReadback+3)
-    call HexPair
-    ld e,ThemeX+19
-    ld a,(AYReadback+4)
-    jp HexPair
-.labels db "FF:     FE:     FF:",0
+FormatsY equ ThemeY+ThemeMax+1
+SetupFormats
+    db "Supported formats",0
+    db "AY/YM",0,"PT1 PT2 PT3 FTC STC",0
+    db " ",0,"ASC AS0 STP SQT PSC",0
+    db " ",0,"PSM FXM VTX YM PSG",0
+    db "GS",0,"MOD",0
+    db "RP-GS",0,"XM S3M",0
+    db "RP-AY",0,"SNDH",0
+    db 0
+    assert FormatsY+6 < TextRows-1
 
 ; Resolve the actual binding at assembly time. No key lookup in the frame loop.
     macro KeyLabel binding,description
@@ -164,7 +160,7 @@ SetupAY
     endif
     db description,0
     endm
-SetupTitle db "PULSE Setup",0
+SetupTitle db "PULSE 0.1.0-beta.1",0
 SetupAuthor db "Orion / Digital Reality ",#7f," 2026",0
 SetupAuthorWidth equ $-SetupAuthor-1
     assert PanelW-ThemeX-SetupAuthorWidth >= ThemeX+SetupAuthor-SetupTitle
